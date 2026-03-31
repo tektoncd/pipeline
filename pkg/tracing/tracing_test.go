@@ -71,6 +71,7 @@ func TestOnStoreWithSecret(t *testing.T) {
 	cfg := &config.Tracing{
 		Enabled:           true,
 		CredentialsSecret: "tracing-sec",
+		SamplingRatio:     1.0,
 	}
 
 	client := fakekubeclient.Get(ctx)
@@ -103,8 +104,9 @@ func TestOnStoreWithEnabled(t *testing.T) {
 	tp := New("test-service", zap.NewNop().Sugar())
 
 	cfg := &config.Tracing{
-		Enabled:  true,
-		Endpoint: "test-endpoint",
+		Enabled:       true,
+		Endpoint:      "test-endpoint",
+		SamplingRatio: 1.0,
 	}
 
 	tp.OnStore(nil)("config-tracing", cfg)
@@ -123,6 +125,7 @@ func TestOnSecretWithSecretName(t *testing.T) {
 	cfg := &config.Tracing{
 		Enabled:           true,
 		CredentialsSecret: "jaeger",
+		SamplingRatio:     1.0,
 	}
 
 	tp.OnStore(nil)("config-tracing", cfg)
@@ -151,6 +154,7 @@ func TestOnSecretWithSameCreds(t *testing.T) {
 	cfg := &config.Tracing{
 		Enabled:           true,
 		CredentialsSecret: "jaeger",
+		SamplingRatio:     1.0,
 	}
 
 	tp.OnStore(nil)("config-tracing", cfg)
@@ -182,6 +186,7 @@ func TestOnSecretWithWrongName(t *testing.T) {
 	cfg := &config.Tracing{
 		Enabled:           true,
 		CredentialsSecret: "jaeger",
+		SamplingRatio:     1.0,
 	}
 
 	tp.OnStore(nil)("config-tracing", cfg)
@@ -209,6 +214,7 @@ func TestHandlerSecretUpdate(t *testing.T) {
 	cfg := &config.Tracing{
 		Enabled:           true,
 		CredentialsSecret: "jaeger",
+		SamplingRatio:     1.0,
 	}
 
 	tp.OnStore(nil)("config-tracing", cfg)
