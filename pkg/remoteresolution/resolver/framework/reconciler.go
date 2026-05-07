@@ -32,6 +32,7 @@ import (
 	rrv1beta1 "github.com/tektoncd/pipeline/pkg/client/resolution/listers/resolution/v1beta1"
 	rrcache "github.com/tektoncd/pipeline/pkg/remoteresolution/resolver/framework/cache"
 	resolutioncommon "github.com/tektoncd/pipeline/pkg/resolution/common"
+	"github.com/tektoncd/pipeline/pkg/resolvermetrics"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
@@ -89,6 +90,7 @@ type Reconciler struct {
 	resolutionRequestClientSet rrclient.Interface
 
 	configStore *ConfigStore
+	metrics     *resolvermetrics.Recorder
 }
 
 var _ reconciler.LeaderAware = &Reconciler{}
@@ -144,6 +146,15 @@ type resolveResult struct {
 }
 
 func (r *Reconciler) resolve(ctx context.Context, key string, rr *v1beta1.ResolutionRequest) error {
+	startTime := r.Clock.Now()
+	resolverType := rr.Labels[resolutioncommon.LabelKeyResolverType]
+	metricsStatus := resolvermetrics.StatusError
+	defer func() {
+		if r.metrics != nil && metricsStatus != "" {
+			r.metrics.RecordResolution(ctx, resolverType, metricsStatus, r.Clock.Now().Sub(startTime))
+		}
+	}()
+
 	resultChan := make(chan resolveResult, 1)
 
 	paramsMap := make(map[string]string)
@@ -183,11 +194,19 @@ func (r *Reconciler) resolve(ctx context.Context, key string, rr *v1beta1.Resolu
 	select {
 	case res := <-resultChan:
 		if res.err != nil {
+			switch {
+			case resolutioncommon.IsErrTransient(res.err):
+				metricsStatus = ""
+			case isInvalidRequestError(res.err):
+				metricsStatus = resolvermetrics.StatusInvalidRequest
+			}
 			return r.OnError(ctx, rr, res.err)
 		}
+		metricsStatus = resolvermetrics.StatusSuccess
 		return r.writeResolvedData(ctx, rr, res.resource)
 	case <-resolutionCtx.Done():
 		if err := resolutionCtx.Err(); err != nil {
+			metricsStatus = resolvermetrics.StatusTimeout
 			return r.OnError(ctx, rr, err)
 		}
 	}
@@ -289,4 +308,9 @@ func (r *Reconciler) writeResolvedData(ctx context.Context, rr *v1beta1.Resoluti
 	}
 
 	return nil
+}
+
+func isInvalidRequestError(err error) bool {
+	var invalidErr *resolutioncommon.InvalidRequestError
+	return errors.As(err, &invalidErr)
 }
