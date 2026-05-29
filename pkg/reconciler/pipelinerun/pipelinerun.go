@@ -202,6 +202,7 @@ func (c *Reconciler) ReconcileKind(ctx context.Context, pr *v1.PipelineRun) (rec
 	defer rootSpan.End()
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "PipelineRun:ReconcileKind")
 	defer span.End()
+	defer func() { recordSpanError(span, reconcileErr) }()
 
 	// Everything the attribute needs is set up here rather than above, so a
 	// reconcile whose span does not record pays for none of it. Recording is
@@ -395,9 +396,10 @@ func (c *Reconciler) durationAndCountMetrics(ctx context.Context, pr *v1.Pipelin
 	}
 }
 
-func (c *Reconciler) emitReconcileEvents(ctx context.Context, pr *v1.PipelineRun, beforeCondition *apis.Condition, previousError error) error {
+func (c *Reconciler) emitReconcileEvents(ctx context.Context, pr *v1.PipelineRun, beforeCondition *apis.Condition, previousError error) (err error) {
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "emitReconcileEvents")
 	defer span.End()
+	defer func() { recordSpanError(span, err) }()
 
 	afterCondition := pr.Status.GetCondition(apis.ConditionSucceeded)
 	events.Emit(ctx, beforeCondition, afterCondition, pr)
@@ -416,9 +418,10 @@ func (c *Reconciler) resolvePipelineState(
 	pipelineMeta *metav1.ObjectMeta,
 	pr *v1.PipelineRun,
 	pst resources.PipelineRunState,
-) (resources.PipelineRunState, error) {
+) (state resources.PipelineRunState, err error) {
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "resolvePipelineState")
 	defer span.End()
+	defer func() { recordSpanError(span, err) }()
 
 	// List VerificationPolicies once per reconcile for trusted resources (used by all pipeline tasks).
 	vp, err := c.verificationPolicyLister.VerificationPolicies(pr.Namespace).List(labels.Everything())
@@ -570,9 +573,10 @@ func (c *Reconciler) resolvePipelineState(
 	return pst, nil
 }
 
-func (c *Reconciler) reconcile(ctx context.Context, pr *v1.PipelineRun, getPipelineFunc rprp.GetPipeline) error {
+func (c *Reconciler) reconcile(ctx context.Context, pr *v1.PipelineRun, getPipelineFunc rprp.GetPipeline) (err error) {
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "reconcile")
 	defer span.End()
+	defer func() { recordSpanError(span, err) }()
 	logger := logging.FromContext(ctx)
 	pr.SetDefaults(ctx)
 
@@ -1018,9 +1022,10 @@ func (c *Reconciler) reconcile(ctx context.Context, pr *v1.PipelineRun, getPipel
 // runNextSchedulableTask gets the next schedulable Tasks from the dag based on the current
 // pipeline run state, and starts them
 // after all DAG tasks are done, it's responsible for scheduling final tasks and start executing them
-func (c *Reconciler) runNextSchedulableTask(ctx context.Context, pr *v1.PipelineRun, pipelineRunFacts *resources.PipelineRunFacts) error {
+func (c *Reconciler) runNextSchedulableTask(ctx context.Context, pr *v1.PipelineRun, pipelineRunFacts *resources.PipelineRunFacts) (err error) {
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "runNextSchedulableTask")
 	defer span.End()
+	defer func() { recordSpanError(span, err) }()
 
 	logger := logging.FromContext(ctx)
 	recorder := controller.GetEventRecorder(ctx)
@@ -1964,9 +1969,10 @@ func addMetadataByPrecedence(metadata map[string]string, addedMetadata map[strin
 // Knative's generated reconciler only calls UpdateStatus() after ReconcileKind returns,
 // so metadata changes must be persisted separately. This is called via defer in
 // ReconcileKind to ensure it runs on every exit path.
-func (c *Reconciler) syncMetadata(ctx context.Context, pr *v1.PipelineRun) error {
+func (c *Reconciler) syncMetadata(ctx context.Context, pr *v1.PipelineRun) (err error) {
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "syncMetadata")
 	defer span.End()
+	defer func() { recordSpanError(span, err) }()
 
 	existing, err := c.pipelineRunLister.PipelineRuns(pr.Namespace).Get(pr.Name)
 	if err != nil {
@@ -2033,9 +2039,10 @@ func storePipelineSpecAndMergeMeta(ctx context.Context, pr *v1.PipelineRun, ps *
 	return nil
 }
 
-func (c *Reconciler) updatePipelineRunStatusFromInformer(ctx context.Context, pr *v1.PipelineRun) error {
+func (c *Reconciler) updatePipelineRunStatusFromInformer(ctx context.Context, pr *v1.PipelineRun) (err error) {
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "updatePipelineRunStatusFromInformer")
 	defer span.End()
+	defer func() { recordSpanError(span, err) }()
 	logger := logging.FromContext(ctx)
 
 	// Get the parent PipelineRun label that is set on each child (PinP) PipelineRun/TaskRun/CustomRun. Do not include the propagated labels from the
