@@ -32,6 +32,9 @@ import (
 	rrv1beta1 "github.com/tektoncd/pipeline/pkg/client/resolution/listers/resolution/v1beta1"
 	rrcache "github.com/tektoncd/pipeline/pkg/remoteresolution/resolver/framework/cache"
 	resolutioncommon "github.com/tektoncd/pipeline/pkg/resolution/common"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
@@ -88,7 +91,8 @@ type Reconciler struct {
 	resolutionRequestLister    rrv1beta1.ResolutionRequestLister
 	resolutionRequestClientSet rrclient.Interface
 
-	configStore *ConfigStore
+	configStore    *ConfigStore
+	tracerProvider trace.TracerProvider
 }
 
 var _ reconciler.LeaderAware = &Reconciler{}
@@ -124,6 +128,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, key string) error {
 		return nil
 	}
 
+	resolverName := r.resolver.GetName(ctx)
+	ctx = withTracerProvider(ctx, r.tracerProvider)
+	ctx, span := tracerProviderFromContext(ctx).Tracer(TracerName).Start(ctx, spanNameResolutionRequestReconcile)
+	defer span.End()
+	span.SetAttributes(
+		attribute.String(attributeResolverType, resolverName),
+		attribute.String(attributeResolutionRequestName, name),
+		attribute.String(attributeResolutionRequestNamespace, namespace),
+	)
+
 	// Inject request-scoped information into the context, such as
 	// the namespace that the request originates from and the
 	// configuration from the configmap this resolver is watching.
@@ -133,7 +147,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, key string) error {
 		ctx = r.configStore.ToContext(ctx)
 	}
 
-	return r.resolve(ctx, key, rr)
+	err = r.resolve(ctx, key, rr)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+	}
+	return err
 }
 
 // resolveResult carries the single terminal outcome of a resolver worker
@@ -198,15 +217,27 @@ func (r *Reconciler) resolve(ctx context.Context, key string, rr *v1beta1.Resolu
 // asyncResolve validates and resolves off the reconcile path and returns
 // exactly one result so the worker goroutine cannot send twice.
 func (r *Reconciler) asyncResolve(ctx context.Context, key string, spec *v1beta1.ResolutionRequestSpec) resolveResult {
-	validationError := r.resolver.Validate(ctx, spec)
+	resolverType := trace.WithAttributes(attribute.String(attributeResolverType, r.resolver.GetName(ctx)))
+	tracer := tracerProviderFromContext(ctx).Tracer(TracerName)
+	validateCtx, validateSpan := tracer.Start(ctx, spanNameResolutionRequestValidate, resolverType)
+	validationError := r.resolver.Validate(validateCtx, spec)
+	if validationError != nil {
+		validateSpan.RecordError(validationError)
+		validateSpan.SetStatus(codes.Error, validationError.Error())
+	}
+	validateSpan.End()
 	if validationError != nil {
 		return resolveResult{err: &resolutioncommon.InvalidRequestError{
 			ResolutionRequestKey: key,
 			Message:              validationError.Error(),
 		}}
 	}
-	resource, resolveErr := r.resolver.Resolve(ctx, spec)
+	resolveCtx, resolveSpan := tracer.Start(ctx, spanNameResolutionRequestResolve, resolverType)
+	defer resolveSpan.End()
+	resource, resolveErr := r.resolver.Resolve(resolveCtx, spec)
 	if resolveErr != nil {
+		resolveSpan.RecordError(resolveErr)
+		resolveSpan.SetStatus(codes.Error, resolveErr.Error())
 		return resolveResult{err: &resolutioncommon.GetResourceError{
 			ResolverName: r.resolver.GetName(ctx),
 			Key:          key,
@@ -214,6 +245,8 @@ func (r *Reconciler) asyncResolve(ctx context.Context, key string, spec *v1beta1
 		}}
 	}
 	if err := ValidateResolvedResource(resource); err != nil {
+		resolveSpan.RecordError(err)
+		resolveSpan.SetStatus(codes.Error, err.Error())
 		return resolveResult{err: &resolutioncommon.GetResourceError{
 			ResolverName: r.resolver.GetName(ctx),
 			Key:          key,
