@@ -37,6 +37,8 @@ const (
 	SpanContextAnnotation = "tekton.dev/pipelinerunSpanContext"
 	// TaskRunSpanContextAnnotation is the name of the Annotation used for propagating SpanContext to TaskRun
 	TaskRunSpanContextAnnotation = "tekton.dev/taskrunSpanContext"
+	// CustomRunSpanContextAnnotation is the name of the Annotation used for propagating SpanContext to CustomRun
+	CustomRunSpanContextAnnotation = "tekton.dev/customrunSpanContext"
 )
 
 // initTracing initializes tracing by creating or restoring the root span.
