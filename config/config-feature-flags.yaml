@@ -177,3 +177,7 @@ data:
   # being overridden per namespace (beyond the built-in non-overridable set).
   # Example: "coschedule,max-result-size"
   # non-overridable-fields: ""
+  # Setting this flag to "true" will enable image volume sources in workspace bindings.
+  # This allows using container images as read-only workspace content.
+  # Requires Kubernetes 1.31+ with the ImageVolume feature gate enabled (beta since Kubernetes 1.33).
+  enable-image-workspace: "false"

@@ -491,6 +491,7 @@ func configToFeatureFlagsMap(flags *config.FeatureFlags) map[string]string {
 		enableTerminationMessageCompressionKey:      strconv.FormatBool(flags.EnableTerminationMessageCompression),
 		config.KeepStatusSpecDescriptions:           strconv.FormatBool(flags.KeepStatusSpecDescriptions),
 		config.SurfacePodEvents:                     strconv.FormatBool(flags.EnableSurfacePodEvents),
+		config.EnableImageWorkspace:                 strconv.FormatBool(flags.EnableImageWorkspace),
 		perNamespaceConfigurationKey:                strconv.FormatBool(flags.PerNamespaceConfiguration),
 		nonOverridableFieldsKey:                     flags.NonOverridableFields,
 	}
