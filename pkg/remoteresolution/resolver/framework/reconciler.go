@@ -201,9 +201,13 @@ func (r *Reconciler) resolve(ctx context.Context, key string, rr *v1beta1.Resolu
 			metricsStatus = resolutionMetricStatus(res.err)
 			return r.OnError(ctx, rr, res.err)
 		}
-		metricsStatus = resolvermetrics.StatusSuccess
 		resourceKind = resolvedResourceKind(res.resource)
-		return r.writeResolvedData(ctx, rr, res.resource)
+		if err := r.writeResolvedData(ctx, rr, res.resource); err != nil {
+			metricsStatus = resolutionMetricStatus(err)
+			return err
+		}
+		metricsStatus = resolvermetrics.StatusSuccess
+		return nil
 	case <-resolutionCtx.Done():
 		if err := resolutionCtx.Err(); err != nil {
 			metricsStatus = resolutionMetricStatus(err)
@@ -319,7 +323,7 @@ func resolutionMetricStatus(err error) string {
 	case isInvalidRequestError(err):
 		return resolvermetrics.StatusInvalidRequest
 	case resolutioncommon.IsErrTransient(err):
-		return ""
+		return resolvermetrics.StatusError
 	default:
 		return resolvermetrics.StatusError
 	}
