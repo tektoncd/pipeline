@@ -541,6 +541,9 @@ func (pt *PipelineTask) extractAllParams() Params {
 func (pt *PipelineTask) GetVarSubstitutionExpressions() []string {
 	var allExpressions []string
 	if pt.TaskSpec != nil {
+		if pt.TaskSpec.StepTemplate != nil {
+			allExpressions = append(allExpressions, pt.TaskSpec.StepTemplate.ComputeResources.GetVarSubstitutionExpressions()...)
+		}
 		for _, step := range pt.TaskSpec.Steps {
 			stepExpressions := step.GetVarSubstitutionExpressions()
 			allExpressions = append(allExpressions, stepExpressions...)

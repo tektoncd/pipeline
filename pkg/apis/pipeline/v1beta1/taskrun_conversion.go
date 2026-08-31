@@ -110,7 +110,10 @@ func (trs *TaskRunSpec) ConvertTo(ctx context.Context, sink *v1.TaskRunSpec, met
 		so.convertTo(ctx, &new)
 		sink.SidecarSpecs = append(sink.SidecarSpecs, new)
 	}
-	sink.ComputeResources = trs.ComputeResources
+	if trs.ComputeResources != nil {
+		cr := v1.FromK8sResourceRequirements(*trs.ComputeResources)
+		sink.ComputeResources = &cr
+	}
 	return nil
 }
 
@@ -193,7 +196,10 @@ func (trs *TaskRunSpec) ConvertFrom(ctx context.Context, source *v1.TaskRunSpec,
 		new.convertFrom(ctx, so)
 		trs.SidecarOverrides = append(trs.SidecarOverrides, new)
 	}
-	trs.ComputeResources = source.ComputeResources
+	if source.ComputeResources != nil {
+		k8s := source.ComputeResources.MustToK8s()
+		trs.ComputeResources = &k8s
+	}
 	return nil
 }
 
@@ -230,26 +236,27 @@ func (tbp *TaskBreakpoints) convertFrom(ctx context.Context, source v1.TaskBreak
 
 func (trso TaskRunStepOverride) convertTo(ctx context.Context, sink *v1.TaskRunStepSpec) {
 	sink.Name = trso.Name
-	sink.ComputeResources = trso.Resources
+	sink.ComputeResources = v1.FromK8sResourceRequirements(trso.Resources)
 }
 
 func (trso *TaskRunStepOverride) convertFrom(ctx context.Context, source v1.TaskRunStepSpec) {
 	trso.Name = source.Name
-	trso.Resources = source.ComputeResources
+	trso.Resources = source.ComputeResources.MustToK8s()
 }
 
 func (trso TaskRunSidecarOverride) convertTo(ctx context.Context, sink *v1.TaskRunSidecarSpec) {
 	sink.Name = trso.Name
-	sink.ComputeResources = trso.Resources
+	sink.ComputeResources = v1.FromK8sResourceRequirements(trso.Resources)
 }
 
 func (trso *TaskRunSidecarOverride) convertFrom(ctx context.Context, source v1.TaskRunSidecarSpec) {
 	trso.Name = source.Name
-	trso.Resources = source.ComputeResources
+	trso.Resources = source.ComputeResources.MustToK8s()
 }
 
 // ConvertTo implements apis.Convertible
 func (trs *TaskRunStatus) ConvertTo(ctx context.Context, sink *v1.TaskRunStatus, meta *metav1.ObjectMeta) error {
+	ctx = withComputeResourcesScope(ctx, "status/")
 	sink.Status = trs.Status
 	sink.PodName = trs.PodName
 	sink.StartTime = trs.StartTime
@@ -261,9 +268,9 @@ func (trs *TaskRunStatus) ConvertTo(ctx context.Context, sink *v1.TaskRunStatus,
 		sink.Steps = append(sink.Steps, new)
 	}
 	sink.RetriesStatus = nil
-	for _, rr := range trs.RetriesStatus {
+	for i, rr := range trs.RetriesStatus {
 		new := v1.TaskRunStatus{}
-		err := rr.ConvertTo(ctx, &new, meta)
+		err := rr.ConvertTo(withComputeResourcesScope(ctx, fmt.Sprintf("retries/%d/", i)), &new, meta)
 		if err != nil {
 			return err
 		}
@@ -299,6 +306,7 @@ func (trs *TaskRunStatus) ConvertTo(ctx context.Context, sink *v1.TaskRunStatus,
 
 // ConvertFrom implements apis.Convertible
 func (trs *TaskRunStatus) ConvertFrom(ctx context.Context, source v1.TaskRunStatus, meta *metav1.ObjectMeta) error {
+	ctx = withComputeResourcesScope(ctx, "status/")
 	trs.Status = source.Status
 	trs.PodName = source.PodName
 	trs.StartTime = source.StartTime
@@ -310,9 +318,9 @@ func (trs *TaskRunStatus) ConvertFrom(ctx context.Context, source v1.TaskRunStat
 		trs.Steps = append(trs.Steps, new)
 	}
 	trs.RetriesStatus = nil
-	for _, rr := range source.RetriesStatus {
+	for i, rr := range source.RetriesStatus {
 		new := TaskRunStatus{}
-		err := new.ConvertFrom(ctx, rr, meta)
+		err := new.ConvertFrom(withComputeResourcesScope(ctx, fmt.Sprintf("retries/%d/", i)), rr, meta)
 		if err != nil {
 			return err
 		}

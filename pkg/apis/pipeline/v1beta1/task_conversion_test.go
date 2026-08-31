@@ -25,6 +25,8 @@ import (
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline/v1beta1"
 	"github.com/tektoncd/pipeline/test/diff"
 	"github.com/tektoncd/pipeline/test/parse"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"knative.dev/pkg/apis"
 )
@@ -521,5 +523,121 @@ func TestTaskConversionFromDeprecated(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestTaskConversionComputeResourcesRoundTrip checks that compute resource values
+// holding variable references survive a v1 -> v1beta1 -> v1 round-trip. v1beta1 stores
+// them as corev1.ResourceRequirements, which cannot represent a variable reference, so
+// they are carried over in an annotation.
+func TestTaskConversionComputeResourcesRoundTrip(t *testing.T) {
+	v1Task := &v1.Task{
+		ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar"},
+		Spec: v1.TaskSpec{
+			StepTemplate: &v1.StepTemplate{
+				ComputeResources: v1.ComputeResourceRequirements{
+					RawLimits: map[corev1.ResourceName]string{corev1.ResourceCPU: "$(params.CPU)"},
+				},
+			},
+			Steps: []v1.Step{{
+				Name:  "build",
+				Image: "image",
+				ComputeResources: v1.ComputeResourceRequirements{
+					Requests:    corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
+					RawRequests: map[corev1.ResourceName]string{corev1.ResourceMemory: "$(params.MEM)"},
+				},
+			}},
+			Sidecars: []v1.Sidecar{{
+				Name:  "server",
+				Image: "image",
+				ComputeResources: v1.ComputeResourceRequirements{
+					RawRequests: map[corev1.ResourceName]string{corev1.ResourceMemory: "$(params.SIDECAR_MEM)"},
+				},
+			}},
+		},
+	}
+
+	downgraded := &v1beta1.Task{}
+	if err := downgraded.ConvertFrom(t.Context(), v1Task); err != nil {
+		t.Fatalf("ConvertFrom() = %v", err)
+	}
+	if _, ok := downgraded.Annotations[v1beta1.ComputeResourcesAnnotationKey]; !ok {
+		t.Fatalf("expected annotation %s to be set, got %v", v1beta1.ComputeResourcesAnnotationKey, downgraded.Annotations)
+	}
+
+	got := &v1.Task{}
+	if err := downgraded.ConvertTo(t.Context(), got); err != nil {
+		t.Fatalf("ConvertTo() = %v", err)
+	}
+	if _, ok := got.Annotations[v1beta1.ComputeResourcesAnnotationKey]; ok {
+		t.Errorf("expected annotation %s to be consumed, got %v", v1beta1.ComputeResourcesAnnotationKey, got.Annotations)
+	}
+	if d := cmp.Diff(v1Task, got); d != "" {
+		t.Errorf("round-trip diff %s", diff.PrintWantGot(d))
+	}
+}
+
+// TestTaskConversionComputeResourcesEditedInV1beta1 checks that a value edited through
+// v1beta1 is kept, and only the unresolved references are restored.
+func TestTaskConversionComputeResourcesEditedInV1beta1(t *testing.T) {
+	v1Task := &v1.Task{
+		ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "bar"},
+		Spec: v1.TaskSpec{Steps: []v1.Step{{
+			Name:  "build",
+			Image: "image",
+			ComputeResources: v1.ComputeResourceRequirements{
+				Requests:    corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
+				RawRequests: map[corev1.ResourceName]string{corev1.ResourceMemory: "$(params.MEM)"},
+			},
+		}}},
+	}
+	downgraded := &v1beta1.Task{}
+	if err := downgraded.ConvertFrom(t.Context(), v1Task); err != nil {
+		t.Fatalf("ConvertFrom() = %v", err)
+	}
+	downgraded.Spec.Steps[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}
+
+	got := &v1.Task{}
+	if err := downgraded.ConvertTo(t.Context(), got); err != nil {
+		t.Fatalf("ConvertTo() = %v", err)
+	}
+	want := v1Task.DeepCopy()
+	want.Spec.Steps[0].ComputeResources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}
+	if d := cmp.Diff(want, got); d != "" {
+		t.Errorf("round-trip diff %s", diff.PrintWantGot(d))
+	}
+}
+
+// TestTaskRunConversionComputeResourcesSpecAndStatus checks that the spec and status
+// TaskSpecs of one TaskRun do not consume each other's annotation entry.
+func TestTaskRunConversionComputeResourcesSpecAndStatus(t *testing.T) {
+	ts := func(mem string) *v1.TaskSpec {
+		return &v1.TaskSpec{Steps: []v1.Step{{
+			Name:  "build",
+			Image: "image",
+			ComputeResources: v1.ComputeResourceRequirements{
+				RawRequests: map[corev1.ResourceName]string{corev1.ResourceMemory: mem},
+			},
+		}}}
+	}
+	retry := v1.TaskRunStatus{TaskRunStatusFields: v1.TaskRunStatusFields{TaskSpec: ts("$(params.RETRY)")}}
+	v1TR := &v1.TaskRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "tr", Namespace: "bar"},
+		Spec:       v1.TaskRunSpec{TaskSpec: ts("$(params.SPEC)")},
+		Status: v1.TaskRunStatus{TaskRunStatusFields: v1.TaskRunStatusFields{
+			TaskSpec:      ts("$(params.STATUS)"),
+			RetriesStatus: []v1.TaskRunStatus{retry},
+		}},
+	}
+	downgraded := &v1beta1.TaskRun{}
+	if err := downgraded.ConvertFrom(t.Context(), v1TR); err != nil {
+		t.Fatalf("ConvertFrom() = %v", err)
+	}
+	got := &v1.TaskRun{}
+	if err := downgraded.ConvertTo(t.Context(), got); err != nil {
+		t.Fatalf("ConvertTo() = %v", err)
+	}
+	if d := cmp.Diff(v1TR, got, cmpopts.EquateEmpty()); d != "" {
+		t.Errorf("round-trip diff %s", diff.PrintWantGot(d))
 	}
 }

@@ -188,7 +188,10 @@ func (ptrs PipelineTaskRunSpec) convertTo(ctx context.Context, sink *v1.Pipeline
 		sink.Metadata = &v1.PipelineTaskMetadata{}
 		ptrs.Metadata.convertTo(ctx, sink.Metadata)
 	}
-	sink.ComputeResources = ptrs.ComputeResources
+	if ptrs.ComputeResources != nil {
+		cr := v1.FromK8sResourceRequirements(*ptrs.ComputeResources)
+		sink.ComputeResources = &cr
+	}
 	sink.Timeout = ptrs.Timeout
 }
 
@@ -213,11 +216,15 @@ func (ptrs *PipelineTaskRunSpec) convertFrom(ctx context.Context, source v1.Pipe
 		newMetadata.convertFrom(ctx, *source.Metadata)
 		ptrs.Metadata = &newMetadata
 	}
-	ptrs.ComputeResources = source.ComputeResources
+	if source.ComputeResources != nil {
+		k8s := source.ComputeResources.MustToK8s()
+		ptrs.ComputeResources = &k8s
+	}
 	ptrs.Timeout = source.Timeout
 }
 
 func (prs *PipelineRunStatus) convertTo(ctx context.Context, sink *v1.PipelineRunStatus, meta *metav1.ObjectMeta) error {
+	ctx = withComputeResourcesScope(ctx, "status/")
 	sink.Status = prs.Status
 	sink.StartTime = prs.StartTime
 	sink.CompletionTime = prs.CompletionTime
@@ -256,6 +263,7 @@ func (prs *PipelineRunStatus) convertTo(ctx context.Context, sink *v1.PipelineRu
 }
 
 func (prs *PipelineRunStatus) convertFrom(ctx context.Context, source *v1.PipelineRunStatus, meta *metav1.ObjectMeta) error {
+	ctx = withComputeResourcesScope(ctx, "status/")
 	prs.Status = source.Status
 	prs.StartTime = source.StartTime
 	prs.CompletionTime = source.CompletionTime
