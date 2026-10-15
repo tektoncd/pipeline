@@ -20,10 +20,12 @@ for sending metrics to an OpenTelemetry Collector or compatible backend.
 | Name | Type | Labels/Tags | Status |
 |---|---|---|---|
 | `tekton_pipelines_controller_pipelinerun_duration_seconds_[bucket, sum, count]` | Histogram/LastValue(Gauge) | `*pipeline`=&lt;pipeline_name&gt; <br> `*pipelinerun`=&lt;pipelinerun_name&gt; <br> `status`=&lt;status&gt; <br> `namespace`=&lt;pipelinerun-namespace&gt; <br> `*reason`=&lt;reason&gt; | experimental |
+| `tekton_pipelines_controller_pipelinerun_scheduled_duration_seconds_[bucket, sum, count]` | Histogram (opt-in, see `metrics.scheduled-duration.enable`) | `*pipeline`=&lt;pipeline_name&gt; <br> `*pipelinerun`=&lt;pipelinerun_name&gt; <br> `status`=&lt;status&gt; <br> `namespace`=&lt;pipelinerun-namespace&gt; <br> `*reason`=&lt;reason&gt; | experimental |
 | `tekton_pipelines_controller_pipelinerun_taskrun_duration_seconds_[bucket, sum, count]` | Histogram/LastValue(Gauge) | `*pipeline`=&lt;pipeline_name&gt; <br> `*pipelinerun`=&lt;pipelinerun_name&gt; <br> `status`=&lt;status&gt; <br> `*task`=&lt;task_name&gt; <br> `*taskrun`=&lt;taskrun_name&gt;<br> `namespace`=&lt;pipelineruns-taskruns-namespace&gt; <br> `*reason`=&lt;reason&gt; | experimental |
 | `tekton_pipelines_controller_pipelinerun_total` | Counter | `status`=&lt;status&gt; | experimental |
 | `tekton_pipelines_controller_running_pipelineruns` | Gauge | | experimental |
 | `tekton_pipelines_controller_taskrun_duration_seconds_[bucket, sum, count]` | Histogram/LastValue(Gauge) | `status`=&lt;status&gt; <br> `*task`=&lt;task_name&gt; <br> `*taskrun`=&lt;taskrun_name&gt;<br> `namespace`=&lt;pipelineruns-taskruns-namespace&gt; <br> `*reason`=&lt;reason&gt; | experimental |
+| `tekton_pipelines_controller_taskrun_scheduled_duration_seconds_[bucket, sum, count]` | Histogram (opt-in, see `metrics.scheduled-duration.enable`) | `status`=&lt;status&gt; <br> `*task`=&lt;task_name&gt; <br> `*taskrun`=&lt;taskrun_name&gt; <br> `namespace`=&lt;pipelineruns-taskruns-namespace&gt; <br> `*reason`=&lt;reason&gt; | experimental |
 | `tekton_pipelines_controller_taskrun_total` | Counter | `status`=&lt;status&gt; | experimental |
 | `tekton_pipelines_controller_running_taskruns` | Gauge | | experimental |
 | `tekton_pipelines_controller_running_taskruns_throttled_by_quota` | Gauge | `namespace`=&lt;pipelinerun-namespace&gt; | experimental |
@@ -34,6 +36,8 @@ for sending metrics to an OpenTelemetry Collector or compatible backend.
 | `tekton_pipelines_controller_taskruns_pod_latency_milliseconds` | Histogram | `namespace`=&lt;namespace&gt; `*task`=&lt;task_name&gt; `*taskrun`=&lt;taskrun_name&gt; (unbounded cardinality, see [#9393](https://github.com/tektoncd/pipeline/issues/9393)) | experimental |
 
 The Labels/Tags marked as "\*" are optional. There is a choice between Histogram and LastValue(Gauge) for pipelinerun and taskrun duration metrics.
+
+The `_scheduled_duration_seconds` metrics measure **creation-to-start latency** — the duration from `metadata.creationTimestamp` to `status.startTime`, i.e. how long a run waited before Tekton marked it as started. `status.startTime` is not set while a run is pending, so any time spent pending is included. They do not include execution time, which is covered by `_duration_seconds`.
 
 > **Note:** All metrics now carry an `otel_scope_name` label identifying the
 > instrumentation package. This label is informational and transparent to
@@ -98,6 +102,7 @@ By default, taskrun and pipelinerun metrics have these values:
     metrics.running-pipelinerun.level: ""
     metrics.pipelinerun.duration-type: "histogram"
     metrics.count.enable-reason: "false"
+    metrics.scheduled-duration.enable: "false"
 ```
 
 Following values are available in the ConfigMap:
@@ -120,6 +125,7 @@ Following values are available in the ConfigMap:
 | metrics.pipelinerun.duration-type | `lastvalue` | `tekton_pipelines_controller_pipelinerun_duration_seconds` is of type gauge or lastvalue |
 | metrics.count.enable-reason | `false` | Sets if the `reason` label should be included on duration metrics (`*_duration_seconds`); never affects total counters (`*_total`) |
 | metrics.taskrun.throttle.enable-namespace | `false` | Sets if the `namespace` label should be included on the `tekton_pipelines_controller_running_taskruns_throttled_by_quota` metric |
+| metrics.scheduled-duration.enable | `false` | Sets if the `*_scheduled_duration_seconds` histograms are recorded. Off by default as they add cardinality on top of the existing duration histograms |
 
 Histogram value isn't available when pipelinerun or taskrun labels are selected. The Lastvalue or Gauge will be provided. Histogram would serve no purpose because it would generate a single bar. TaskRun and PipelineRun level metrics aren't recommended because they lead to an unbounded cardinality which degrades the observability database.
 

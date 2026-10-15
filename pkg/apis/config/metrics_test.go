@@ -77,6 +77,7 @@ func TestNewMetricsFromConfigMap(t *testing.T) {
 				DurationPipelinerunType: config.DurationPipelinerunTypeLastValue,
 				CountWithReason:         true,
 				ThrottleWithNamespace:   true,
+				ScheduledDurationEnable: true,
 			},
 			fileName: "config-observability-throttle",
 		},

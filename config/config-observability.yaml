@@ -91,3 +91,4 @@ data:
     metrics.pipelinerun.duration-type: "histogram"
     metrics.count.enable-reason: "false"
     metrics.running-pipelinerun.level: ""
+    metrics.scheduled-duration.enable: "false"
