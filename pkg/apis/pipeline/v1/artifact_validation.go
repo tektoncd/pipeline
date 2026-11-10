@@ -24,8 +24,10 @@ import (
 	"strings"
 
 	"github.com/tektoncd/pipeline/pkg/apis/config"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 	"knative.dev/pkg/apis"
 	kubeclient "knative.dev/pkg/client/injection/kube/client"
@@ -34,26 +36,13 @@ import (
 // stepArtifactValuePattern matches $(steps.<step>.artifacts.<name>)
 var stepArtifactValuePattern = regexp.MustCompile(`^\$\(steps\.([^.]+)\.artifacts\.([^.)]+)\)$`)
 
-var artifactNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
-
-// validateArtifactName validates whether the name is safe to use.
-// It rejects empty names, path traversal sequences, path separators,
-// and names that don't match the allowed character set.
 func validateArtifactName(name, fieldPath string) *apis.FieldError {
 	if name == "" {
 		return apis.ErrMissingField(fieldPath)
 	}
-	if strings.Contains(name, "/") || strings.Contains(name, "\\") {
+	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
 		return apis.ErrInvalidValue(
-			fmt.Sprintf("artifact name %q must not contain path separators", name), fieldPath)
-	}
-	if name == "." || name == ".." || strings.Contains(name, "..") {
-		return apis.ErrInvalidValue(
-			fmt.Sprintf("artifact name %q must not contain path traversal sequences", name), fieldPath)
-	}
-	if !artifactNamePattern.MatchString(name) {
-		return apis.ErrInvalidValue(
-			fmt.Sprintf("artifact name %q must start with an alphanumeric character and contain only alphanumerics, hyphens, underscores, or dots", name), fieldPath)
+			fmt.Sprintf("invalid artifact name %q: %s", name, strings.Join(errs, "; ")), fieldPath)
 	}
 	return nil
 }
@@ -76,8 +65,14 @@ func resolveArtifactStorageForValidation(ctx context.Context, namespace string, 
 	var nsOverrides map[string]string
 	if kc, ok := ctx.Value(kubeclient.Key{}).(kubernetes.Interface); ok && kc != nil && namespace != "" {
 		cm, err := kc.CoreV1().ConfigMaps(namespace).Get(ctx, config.ArtifactStorageConfigName, metav1.GetOptions{})
-		if err == nil {
+		switch {
+		case err == nil:
 			nsOverrides = cm.Data
+		case apierrors.IsNotFound(err):
+			// No namespace-level ConfigMap; fall back to cluster settings.
+		default:
+			return ctx, apis.ErrGeneric(
+				fmt.Sprintf("failed to look up namespace config %s/%s: %v", namespace, config.ArtifactStorageConfigName, err), "")
 		}
 	}
 
@@ -311,7 +306,7 @@ func validatePipelineArtifacts(ctx context.Context, artifacts *PipelineArtifactD
 	if artifacts == nil {
 		return nil
 	}
-	if cfg := config.FromContextOrDefaults(ctx); cfg == nil || !cfg.FeatureFlags.EnableArtifacts {
+	if cfg := config.FromContextOrDefaults(ctx); cfg == nil || cfg.FeatureFlags == nil || !cfg.FeatureFlags.EnableArtifacts {
 		return apis.ErrGeneric(fmt.Sprintf("feature flag %s should be set to true to use artifacts feature", config.EnableArtifacts), "")
 	}
 	inputNames := sets.NewString()
@@ -346,6 +341,11 @@ func validatePipelineArtifacts(ctx context.Context, artifacts *PipelineArtifactD
 	pipelineTaskNames := getPipelineTasksNames(tasks)
 	pipelineFinallyTaskNames := getPipelineTasksNames(finally)
 
+	// reject content artifact bindings at admission when
+	// content storage is disabled and inline threshold is zero instead of failing at runtime.
+	storageCfg := config.FromContextOrDefaults(ctx).ArtifactStorage
+	contentStorageAvailable := storageCfg != nil && (storageCfg.Enabled || storageCfg.InlineThreshold > 0)
+
 	outputNames := sets.NewString()
 	for idx, out := range artifacts.Outputs {
 		if err := validateArtifactName(out.Name, fmt.Sprintf("artifacts.outputs[%d].name", idx)); err != nil {
@@ -355,6 +355,13 @@ func validatePipelineArtifacts(ctx context.Context, artifacts *PipelineArtifactD
 			errs = errs.Also(apis.ErrMultipleOneOf("name").ViaFieldIndex(PipelineTaskOutputs, idx).ViaField("artifacts"))
 		}
 		outputNames.Insert(out.Name)
+
+		if out.From != "" && !contentStorageAvailable {
+			errs = errs.Also(apis.ErrGeneric(
+				fmt.Sprintf("pipeline binds content artifact %q but content storage is disabled; set %q in ConfigMap %q or configure an inline-threshold",
+					out.Name, "enabled", config.ArtifactStorageConfigName),
+				fmt.Sprintf("artifacts.outputs[%d].from", idx)))
+		}
 
 		if out.From == "" {
 			errs = errs.Also(apis.ErrMissingField("from").ViaFieldIndex(PipelineTaskOutputs, idx).ViaField("artifacts"))

@@ -760,3 +760,119 @@ func TestTaskRunConvertFrom(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskRunArtifactSubjectBuildOutputConversion(t *testing.T) {
+	t.Run("v1 Subject converts to v1beta1 BuildOutput", func(t *testing.T) {
+		v1TR := &v1.TaskRun{
+			ObjectMeta: metav1.ObjectMeta{Name: "art-test", Namespace: "ns"},
+			Spec:       v1.TaskRunSpec{},
+			Status: v1.TaskRunStatus{
+				TaskRunStatusFields: v1.TaskRunStatusFields{
+					Steps: []v1.StepState{{
+						Name: "build",
+						Outputs: []v1.TaskRunStepArtifact{{
+							Name:    "image",
+							Subject: true,
+							Values: []v1.ArtifactValue{{
+								Uri:    "gcr.io/test/image@sha256:abc",
+								Digest: map[v1.Algorithm]string{"sha256": "abc"},
+							}},
+						}},
+					}},
+				},
+			},
+		}
+
+		v1beta1TR := &v1beta1.TaskRun{}
+		if err := v1beta1TR.ConvertFrom(t.Context(), v1TR); err != nil {
+			t.Fatalf("ConvertFrom() = %v", err)
+		}
+
+		if len(v1beta1TR.Status.Steps) == 0 {
+			t.Fatal("expected steps in status")
+		}
+		if len(v1beta1TR.Status.Steps[0].Outputs) == 0 {
+			t.Fatal("expected outputs in step status")
+		}
+		got := v1beta1TR.Status.Steps[0].Outputs[0]
+		if !got.BuildOutput {
+			t.Error("expected BuildOutput=true in v1beta1, got false")
+		}
+	})
+
+	t.Run("v1beta1 BuildOutput converts to v1 Subject", func(t *testing.T) {
+		v1beta1TR := &v1beta1.TaskRun{
+			ObjectMeta: metav1.ObjectMeta{Name: "art-test", Namespace: "ns"},
+			Spec:       v1beta1.TaskRunSpec{},
+			Status: v1beta1.TaskRunStatus{
+				TaskRunStatusFields: v1beta1.TaskRunStatusFields{
+					Steps: []v1beta1.StepState{{
+						Name: "build",
+						Outputs: []v1beta1.TaskRunStepArtifact{{
+							Name:        "image",
+							BuildOutput: true,
+							Values: []v1beta1.ArtifactValue{{
+								Uri:    "gcr.io/test/image@sha256:abc",
+								Digest: map[v1beta1.Algorithm]string{"sha256": "abc"},
+							}},
+						}},
+					}},
+				},
+			},
+		}
+
+		v1TR := &v1.TaskRun{}
+		if err := v1beta1TR.ConvertTo(t.Context(), v1TR); err != nil {
+			t.Fatalf("ConvertTo() = %v", err)
+		}
+
+		if len(v1TR.Status.Steps) == 0 {
+			t.Fatal("expected steps in status")
+		}
+		if len(v1TR.Status.Steps[0].Outputs) == 0 {
+			t.Fatal("expected outputs in step status")
+		}
+		got := v1TR.Status.Steps[0].Outputs[0]
+		if !got.Subject {
+			t.Error("expected Subject=true in v1, got false")
+		}
+	})
+
+	t.Run("round-trip preserves Subject/BuildOutput", func(t *testing.T) {
+		original := &v1.TaskRun{
+			ObjectMeta: metav1.ObjectMeta{Name: "art-test", Namespace: "ns"},
+			Spec:       v1.TaskRunSpec{},
+			Status: v1.TaskRunStatus{
+				TaskRunStatusFields: v1.TaskRunStatusFields{
+					Steps: []v1.StepState{{
+						Name: "build",
+						Outputs: []v1.TaskRunStepArtifact{{
+							Name:    "image",
+							Subject: true,
+							Values: []v1.ArtifactValue{{
+								Uri:    "gcr.io/test/image@sha256:abc",
+								Digest: map[v1.Algorithm]string{"sha256": "abc"},
+							}},
+						}},
+					}},
+				},
+			},
+		}
+
+		intermediate := &v1beta1.TaskRun{}
+		if err := intermediate.ConvertFrom(t.Context(), original); err != nil {
+			t.Fatalf("ConvertFrom() = %v", err)
+		}
+		roundTripped := &v1.TaskRun{}
+		if err := intermediate.ConvertTo(t.Context(), roundTripped); err != nil {
+			t.Fatalf("ConvertTo() = %v", err)
+		}
+
+		if len(roundTripped.Status.Steps) == 0 || len(roundTripped.Status.Steps[0].Outputs) == 0 {
+			t.Fatal("expected outputs in round-tripped status")
+		}
+		if !roundTripped.Status.Steps[0].Outputs[0].Subject {
+			t.Error("expected Subject=true after round-trip, got false")
+		}
+	})
+}

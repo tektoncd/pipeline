@@ -123,7 +123,7 @@ func (a *Artifacts) Merge(another *Artifacts) {
 			if !ok {
 				outputMap[v.Name] = Artifact{Name: v.Name, Values: []ArtifactValue{}, Subject: v.Subject}
 			}
-			// only update buildOutput to true.
+			// only update subject to true.
 			// Do not convert to false if it was true before.
 			if v.Subject {
 				art := outputMap[v.Name]

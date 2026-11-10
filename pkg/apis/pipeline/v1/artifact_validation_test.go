@@ -19,13 +19,18 @@ package v1
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/tektoncd/pipeline/pkg/apis/config"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	kubeclient "knative.dev/pkg/client/injection/kube/client"
 )
 
@@ -43,6 +48,15 @@ func contextWithArtifactsEnabled(enabled bool) context.Context {
 		ArtifactStorage: &config.ArtifactStorage{},
 	}
 	return config.ToContext(context.Background(), cfg)
+}
+
+// artifactsWithStorageCtx returns a context with artifacts and content storage enabled.
+func artifactsWithStorageCtx() context.Context {
+	return contextWithArtifactStorage(&config.ArtifactStorage{
+		Enabled:       true,
+		Backend:       config.DefaultBackend,
+		OCIRepository: "registry.example.com/artifacts",
+	})
 }
 
 // contextWithArtifactStorage returns a context with enable-artifacts true and the given storage config.
@@ -136,13 +150,14 @@ func TestValidateArtifactDeclarations_EmptyName(t *testing.T) {
 	}
 }
 
-func TestValidateArtifactDeclarations_PathTraversalNames(t *testing.T) {
+func TestValidateArtifactDeclarations_InvalidNames(t *testing.T) {
 	ctx := artifactsEnabledCtx()
 	tests := []struct {
 		name         string
 		artifactName string
 		wantErr      bool
 	}{
+		// Path traversal and separators — rejected by DNS label rules.
 		{"path traversal with parent dir", "../../etc/shadow", true},
 		{"dotdot only", "..", true},
 		{"single dot", ".", true},
@@ -150,13 +165,25 @@ func TestValidateArtifactDeclarations_PathTraversalNames(t *testing.T) {
 		{"backslash in name", "foo\\bar", true},
 		{"dotdot prefix", "..foo", true},
 		{"ssh key path", "../.ssh/id_rsa", true},
+
+		// DNS label: must start/end with alphanumeric.
 		{"starts with hyphen", "-image", true},
 		{"starts with dot", ".hidden", true},
+		{"ends with hyphen", "image-", true},
+
+		// DNS label: only lowercase alphanumeric and hyphens.
+		{"uppercase", "MyImage", true},
+		{"underscore", "my_image", true},
+		{"dot", "image.tar", true},
+
+		// DNS label: max 63 characters.
+		{"exceeds 63 chars", strings.Repeat("a", 64), true},
+
+		// Valid DNS labels.
 		{"valid simple name", "image", false},
 		{"valid with hyphen", "my-image", false},
-		{"valid with underscore", "my_image", false},
-		{"valid with dot", "image.tar", false},
 		{"valid alphanumeric", "sbom2", false},
+		{"valid exactly 63 chars", strings.Repeat("a", 63), false},
 	}
 
 	for _, tt := range tests {
@@ -894,16 +921,100 @@ func TestResolveArtifactStorageForValidation(t *testing.T) {
 	}
 }
 
+func TestResolveArtifactStorageForValidation_ConfigMapLookupErrors(t *testing.T) {
+	clusterConfig := &config.ArtifactStorage{
+		Enabled:       true,
+		Backend:       config.DefaultBackend,
+		OCIRepository: "cluster-repo",
+		OCITagPattern: config.DefaultTagPattern,
+	}
+
+	tests := []struct {
+		name       string
+		statusCode int
+		wantErr    bool
+	}{
+		{
+			name:       "403 Forbidden returns error",
+			statusCode: http.StatusForbidden,
+			wantErr:    true,
+		},
+		{
+			name:       "503 Service Unavailable returns error",
+			statusCode: http.StatusServiceUnavailable,
+			wantErr:    true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeClient := fake.NewSimpleClientset()
+			fakeClient.PrependReactor("get", "configmaps", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, apierrors.NewGenericServerResponse(
+					tt.statusCode, "get",
+					schema.GroupResource{Resource: "configmaps"},
+					config.ArtifactStorageConfigName,
+					"server error", 0, false,
+				)
+			})
+
+			cfg := &config.Config{
+				FeatureFlags:    &config.FeatureFlags{EnableArtifacts: true},
+				ArtifactStorage: clusterConfig,
+			}
+			ctx := config.ToContext(context.Background(), cfg)
+			ctx = context.WithValue(ctx, kubeclient.Key{}, fakeClient)
+
+			_, resolveErr := resolveArtifactStorageForValidation(ctx, "test-ns", nil)
+			if (resolveErr != nil) != tt.wantErr {
+				t.Errorf("resolveArtifactStorageForValidation() error = %v, wantErr %v", resolveErr, tt.wantErr)
+			}
+			if tt.wantErr && resolveErr != nil && !strings.Contains(resolveErr.Error(), "failed to look up namespace config") {
+				t.Errorf("expected 'failed to look up namespace config' in error, got: %v", resolveErr)
+			}
+		})
+	}
+}
+
+func TestResolveArtifactStorageForValidation_NotFoundFallsBack(t *testing.T) {
+	clusterConfig := &config.ArtifactStorage{
+		Enabled:       true,
+		Backend:       config.DefaultBackend,
+		OCIRepository: "cluster-repo",
+		OCITagPattern: config.DefaultTagPattern,
+	}
+
+	fakeClient := fake.NewSimpleClientset()
+
+	cfg := &config.Config{
+		FeatureFlags:    &config.FeatureFlags{EnableArtifacts: true},
+		ArtifactStorage: clusterConfig,
+	}
+	ctx := config.ToContext(context.Background(), cfg)
+	ctx = context.WithValue(ctx, kubeclient.Key{}, fakeClient)
+
+	resultCtx, resolveErr := resolveArtifactStorageForValidation(ctx, "test-ns", nil)
+	if resolveErr != nil {
+		t.Fatalf("expected no error for NotFound ConfigMap, got: %v", resolveErr)
+	}
+	resolved := config.FromContextOrDefaults(resultCtx).ArtifactStorage
+	if resolved.OCIRepository != "cluster-repo" {
+		t.Errorf("expected fallback to cluster-repo, got %q", resolved.OCIRepository)
+	}
+}
+
 func TestValidatePipelineArtifacts_CrossValidation(t *testing.T) {
 	tests := []struct {
 		name    string
+		ctxFn   func() context.Context
 		arts    *PipelineArtifactDeclarations
 		tasks   []PipelineTask
 		finally []PipelineTask
 		wantErr bool
 	}{
 		{
-			name: "valid: task references declared pipeline input",
+			name:  "valid: task references declared pipeline input",
+			ctxFn: artifactsEnabledCtx,
 			arts: &PipelineArtifactDeclarations{
 				Inputs: []ArtifactDeclaration{{Name: "source"}},
 			},
@@ -919,7 +1030,8 @@ func TestValidatePipelineArtifacts_CrossValidation(t *testing.T) {
 			},
 		},
 		{
-			name: "error: task references undeclared pipeline input",
+			name:  "error: task references undeclared pipeline input",
+			ctxFn: artifactsEnabledCtx,
 			arts: &PipelineArtifactDeclarations{
 				Inputs: []ArtifactDeclaration{{Name: "source"}},
 			},
@@ -936,38 +1048,35 @@ func TestValidatePipelineArtifacts_CrossValidation(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "error: subject not allowed on pipeline inputs",
-			arts: &PipelineArtifactDeclarations{
-				Inputs: []ArtifactDeclaration{{Name: "source", Subject: true}},
-			},
+			name:    "error: subject not allowed on pipeline inputs",
+			ctxFn:   artifactsEnabledCtx,
+			arts:    &PipelineArtifactDeclarations{Inputs: []ArtifactDeclaration{{Name: "source", Subject: true}}},
 			tasks:   []PipelineTask{{Name: "build"}},
 			wantErr: true,
 		},
 		{
-			name: "error: value not allowed on pipeline inputs",
-			arts: &PipelineArtifactDeclarations{
-				Inputs: []ArtifactDeclaration{{Name: "source", Value: "$(steps.build.artifacts.img)"}},
-			},
+			name:    "error: value not allowed on pipeline inputs",
+			ctxFn:   artifactsEnabledCtx,
+			arts:    &PipelineArtifactDeclarations{Inputs: []ArtifactDeclaration{{Name: "source", Value: "$(steps.build.artifacts.img)"}}},
 			tasks:   []PipelineTask{{Name: "build"}},
 			wantErr: true,
 		},
 		{
-			name: "error: invalid type on pipeline input",
-			arts: &PipelineArtifactDeclarations{
-				Inputs: []ArtifactDeclaration{{Name: "source", Type: "invalid"}},
-			},
+			name:    "error: invalid type on pipeline input",
+			ctxFn:   artifactsEnabledCtx,
+			arts:    &PipelineArtifactDeclarations{Inputs: []ArtifactDeclaration{{Name: "source", Type: "invalid"}}},
 			tasks:   []PipelineTask{{Name: "build"}},
 			wantErr: true,
 		},
 		{
-			name: "valid: content type on pipeline input",
-			arts: &PipelineArtifactDeclarations{
-				Inputs: []ArtifactDeclaration{{Name: "source", Type: ArtifactTypeContent}},
-			},
+			name:  "valid: content type on pipeline input",
+			ctxFn: artifactsEnabledCtx,
+			arts:  &PipelineArtifactDeclarations{Inputs: []ArtifactDeclaration{{Name: "source", Type: ArtifactTypeContent}}},
 			tasks: []PipelineTask{{Name: "build"}},
 		},
 		{
-			name: "valid: task uses task output, not pipeline input",
+			name:  "valid: task uses task output with storage enabled",
+			ctxFn: artifactsWithStorageCtx,
 			arts: &PipelineArtifactDeclarations{
 				Outputs: []PipelineArtifactOutput{
 					{Name: "image", From: "tasks.build.outputs.image"},
@@ -987,20 +1096,21 @@ func TestValidatePipelineArtifacts_CrossValidation(t *testing.T) {
 		},
 		{
 			name:    "error: empty input name",
+			ctxFn:   artifactsEnabledCtx,
 			arts:    &PipelineArtifactDeclarations{Inputs: []ArtifactDeclaration{{Name: ""}}},
 			tasks:   []PipelineTask{{Name: "build"}},
 			wantErr: true,
 		},
 		{
-			name: "error: duplicate input names",
-			arts: &PipelineArtifactDeclarations{
-				Inputs: []ArtifactDeclaration{{Name: "source"}, {Name: "source"}},
-			},
+			name:    "error: duplicate input names",
+			ctxFn:   artifactsEnabledCtx,
+			arts:    &PipelineArtifactDeclarations{Inputs: []ArtifactDeclaration{{Name: "source"}, {Name: "source"}}},
 			tasks:   []PipelineTask{{Name: "build"}},
 			wantErr: true,
 		},
 		{
-			name: "error: empty output name",
+			name:  "error: empty output name",
+			ctxFn: artifactsEnabledCtx,
 			arts: &PipelineArtifactDeclarations{
 				Outputs: []PipelineArtifactOutput{{Name: "", From: "tasks.build.outputs.image"}},
 			},
@@ -1008,7 +1118,8 @@ func TestValidatePipelineArtifacts_CrossValidation(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "error: duplicate output names",
+			name:  "error: duplicate output names",
+			ctxFn: artifactsWithStorageCtx,
 			arts: &PipelineArtifactDeclarations{
 				Outputs: []PipelineArtifactOutput{
 					{Name: "image", From: "tasks.build.outputs.image"},
@@ -1019,7 +1130,8 @@ func TestValidatePipelineArtifacts_CrossValidation(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "error: empty output from",
+			name:  "error: empty output from",
+			ctxFn: artifactsEnabledCtx,
 			arts: &PipelineArtifactDeclarations{
 				Outputs: []PipelineArtifactOutput{{Name: "image", From: ""}},
 			},
@@ -1027,7 +1139,8 @@ func TestValidatePipelineArtifacts_CrossValidation(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "error: invalid output from format",
+			name:  "error: invalid output from format",
+			ctxFn: artifactsEnabledCtx,
 			arts: &PipelineArtifactDeclarations{
 				Outputs: []PipelineArtifactOutput{{Name: "image", From: "invalid.ref"}},
 			},
@@ -1035,7 +1148,8 @@ func TestValidatePipelineArtifacts_CrossValidation(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "error: output references nonexistent task",
+			name:  "error: output references nonexistent task",
+			ctxFn: artifactsWithStorageCtx,
 			arts: &PipelineArtifactDeclarations{
 				Outputs: []PipelineArtifactOutput{
 					{Name: "image", From: "tasks.nonexistent.outputs.image"},
@@ -1045,7 +1159,8 @@ func TestValidatePipelineArtifacts_CrossValidation(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "error: output references nonexistent finally task",
+			name:  "error: output references nonexistent finally task",
+			ctxFn: artifactsWithStorageCtx,
 			arts: &PipelineArtifactDeclarations{
 				Outputs: []PipelineArtifactOutput{
 					{Name: "image", From: "finally.nonexistent.outputs.image"},
@@ -1056,7 +1171,8 @@ func TestValidatePipelineArtifacts_CrossValidation(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "valid: output references existing finally task",
+			name:  "valid: output references existing finally task with storage enabled",
+			ctxFn: artifactsWithStorageCtx,
 			arts: &PipelineArtifactDeclarations{
 				Outputs: []PipelineArtifactOutput{
 					{Name: "image", From: "finally.cleanup.outputs.image"},
@@ -1066,7 +1182,8 @@ func TestValidatePipelineArtifacts_CrossValidation(t *testing.T) {
 			finally: []PipelineTask{{Name: "cleanup"}},
 		},
 		{
-			name: "valid: finally task references declared pipeline input",
+			name:  "valid: finally task references declared pipeline input",
+			ctxFn: artifactsEnabledCtx,
 			arts: &PipelineArtifactDeclarations{
 				Inputs: []ArtifactDeclaration{{Name: "source"}},
 			},
@@ -1083,7 +1200,8 @@ func TestValidatePipelineArtifacts_CrossValidation(t *testing.T) {
 			},
 		},
 		{
-			name: "error: finally task references undeclared pipeline input",
+			name:  "error: finally task references undeclared pipeline input",
+			ctxFn: artifactsEnabledCtx,
 			arts: &PipelineArtifactDeclarations{
 				Inputs: []ArtifactDeclaration{{Name: "source"}},
 			},
@@ -1100,11 +1218,44 @@ func TestValidatePipelineArtifacts_CrossValidation(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		// TEP-0192: content artifact bindings rejected when storage is disabled.
+		{
+			name:  "error: output binding rejected when storage disabled",
+			ctxFn: artifactsEnabledCtx,
+			arts: &PipelineArtifactDeclarations{
+				Outputs: []PipelineArtifactOutput{
+					{Name: "image", From: "tasks.build.outputs.image"},
+				},
+			},
+			tasks:   []PipelineTask{{Name: "build"}},
+			wantErr: true,
+		},
+		{
+			name: "valid: output binding accepted when inline threshold set",
+			ctxFn: func() context.Context {
+				return contextWithArtifactStorage(&config.ArtifactStorage{
+					Enabled:         false,
+					InlineThreshold: 512,
+				})
+			},
+			arts: &PipelineArtifactDeclarations{
+				Outputs: []PipelineArtifactOutput{
+					{Name: "image", From: "tasks.build.outputs.image"},
+				},
+			},
+			tasks: []PipelineTask{{Name: "build"}},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			errs := validatePipelineArtifacts(artifactsEnabledCtx(), tt.arts, tt.tasks, tt.finally)
+			var ctx context.Context
+			if tt.ctxFn != nil {
+				ctx = tt.ctxFn()
+			} else {
+				ctx = artifactsEnabledCtx()
+			}
+			errs := validatePipelineArtifacts(ctx, tt.arts, tt.tasks, tt.finally)
 			if (errs != nil) != tt.wantErr {
 				t.Errorf("validatePipelineArtifacts() errors = %v, wantErr %v", errs, tt.wantErr)
 			}

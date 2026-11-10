@@ -2397,3 +2397,35 @@ func TestWriteTerminationMessage_Compression(t *testing.T) {
 		})
 	}
 }
+
+func TestCountFiles(t *testing.T) {
+	dir := t.TempDir()
+
+	// empty directory → 0
+	if got := countFiles(dir); got != 0 {
+		t.Errorf("countFiles(empty dir) = %d, want 0", got)
+	}
+
+	// one direct file + two files in nested directories → 3
+	// (the bug returned 1: only the direct file was counted)
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "sub", "deeper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sub", "b.txt"), []byte("b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sub", "deeper", "c.txt"), []byte("c"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := countFiles(dir); got != 3 {
+		t.Errorf("countFiles(dir with nested files) = %d, want 3", got)
+	}
+
+	// missing directory → 0 (matches the old ReadDir error behavior)
+	if got := countFiles(filepath.Join(dir, "does-not-exist")); got != 0 {
+		t.Errorf("countFiles(missing dir) = %d, want 0", got)
+	}
+}
