@@ -197,9 +197,11 @@ func (p *OCIProvider) Store(ctx context.Context, opts artifactstorage.StoreOptio
 	}
 
 	ref := parsedRepo.Digest(digest.String())
+	// Keep each manifest tagged so untagged-manifest cleanup does not remove it.
+	tag := parsedRepo.Tag(digest.Algorithm + "-" + digest.Hex)
 
-	if err := remote.Write(ref, img, p.buildRemoteOpts(ctx)...); err != nil {
-		return nil, fmt.Errorf("pushing artifact to %s: %w", ref.String(), err)
+	if err := remote.Write(tag, img, p.buildRemoteOpts(ctx)...); err != nil {
+		return nil, fmt.Errorf("pushing tagged artifact to %s: %w", tag.String(), err)
 	}
 
 	return &v1types.ArtifactStorageRef{

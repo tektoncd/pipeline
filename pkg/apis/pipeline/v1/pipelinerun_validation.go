@@ -150,7 +150,7 @@ func (ps *PipelineRunSpec) validatePipelineRunArtifacts(ctx context.Context) (er
 	if ps.Artifacts == nil {
 		return nil
 	}
-	if cfg := config.FromContextOrDefaults(ctx); cfg == nil || !cfg.FeatureFlags.EnableArtifacts {
+	if cfg := config.FromContextOrDefaults(ctx); cfg == nil || cfg.FeatureFlags == nil || !cfg.FeatureFlags.EnableArtifacts {
 		return apis.ErrGeneric(fmt.Sprintf("feature flag %s should be set to true to use artifacts feature", config.EnableArtifacts), "")
 	}
 	if len(ps.Artifacts.Outputs) > 0 {

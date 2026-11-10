@@ -18,12 +18,84 @@ package oci
 
 import (
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/registry"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/tektoncd/pipeline/pkg/artifactstorage"
 )
+
+func TestOCIProvider_StoreRetentionTags(t *testing.T) {
+	server := httptest.NewServer(registry.New())
+	defer server.Close()
+	repository := strings.TrimPrefix(server.URL, "http://") + "/artifacts/team-a/sbom"
+	p := NewOCIProvider(repository, WithInsecure(true))
+	repo, err := name.NewRepository(repository, name.Insecure)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantTags := make(map[string]string)
+	for _, content := range []string{"first artifact", "second artifact"} {
+		ref, err := p.Store(t.Context(), artifactstorage.StoreOptions{
+			ArtifactName: "sbom", Namespace: "team-a",
+		}, strings.NewReader(content))
+		if err != nil {
+			t.Fatal(err)
+		}
+		digestRef, err := name.NewDigest(ref.Location, name.Insecure)
+		if err != nil {
+			t.Fatalf("Location must be digest-pinned: %v", err)
+		}
+		tag := strings.Replace(digestRef.DigestStr(), ":", "-", 1)
+		wantTags[tag] = digestRef.DigestStr()
+
+		reader, err := p.Fetch(t.Context(), ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(reader)
+		closeErr := reader.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if string(data) != content {
+			t.Errorf("fetched %q, want %q", data, content)
+		}
+	}
+	if len(wantTags) != 2 {
+		t.Fatal("distinct uploads must retain separate tags")
+	}
+	tags, err := remote.List(repo, remote.WithContext(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tags) != len(wantTags) {
+		t.Fatalf("registry has %d tags, want %d", len(tags), len(wantTags))
+	}
+	for _, tag := range tags {
+		wantDigest, ok := wantTags[tag]
+		if !ok {
+			t.Fatalf("unexpected retention tag %q", tag)
+		}
+		desc, err := remote.Get(repo.Tag(tag), remote.WithContext(t.Context()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if desc.Digest.String() != wantDigest {
+			t.Errorf("tag %s resolves to %s, want %s", tag, desc.Digest.String(), wantDigest)
+		}
+	}
+}
 
 func TestOCIProvider_Name(t *testing.T) {
 	p := NewOCIProvider("registry.example.com/artifacts")

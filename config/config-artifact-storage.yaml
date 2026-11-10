@@ -53,10 +53,6 @@ data:
     # Allow plain HTTP for the OCI registry (for local/dev registries) (default: "false").
     # insecure: "false"
 
-    # Secret containing OCI registry credentials (kubernetes.io/dockerconfigjson).
-    # If not set, ServiceAccount imagePullSecrets are used.
-    # oci.credentialsSecret: "tekton-artifact-oci-creds"
-
     # Attach output artifacts as OCI referrers to subject artifacts.
     # Referrers are pushed to the subject's repository (same-repo constraint) (default: "true").
     # oci.attachReferrers: "true"

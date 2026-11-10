@@ -15,6 +15,9 @@ weight: 201
   - [Level 1: PipelineRun Annotations (highest priority)](#level-1-pipelinerun-annotations-highest-priority)
   - [Annotation Reference](#annotation-reference)
   - [Validation](#validation)
+- [Artifact Registry Credentials](#artifact-registry-credentials)
+  - [Method 1: Dedicated Secret (recommended)](#method-1-dedicated-secret-recommended)
+  - [Method 2: ServiceAccount ImagePullSecrets (fallback)](#method-2-serviceaccount-imagepullsecrets-fallback)
 - [Artifact Provenance Data](#artifact-provenance-data)
   - [Passing Artifacts between Steps](#passing-artifacts-between-steps)
   - [Passing Artifacts between Tasks](#passing-artifacts-between-tasks)
@@ -30,6 +33,22 @@ Artifacts provide a way to track the origin of data produced and consumed within
 ## Artifact Storage Configuration Hierarchy
 
 Artifact storage is configured through a 4-level hierarchy. Each level inherits unset fields from the level below it, so you only need to specify the fields you want to override.
+
+Content artifacts uploaded to OCI use the repository layout
+`<oci-repository>/<TaskRun namespace>/<artifact name>`. For example, an artifact
+named `sbom` from namespace `team-a` with base repository
+`registry.example.com/tekton-artifacts` is stored under
+`registry.example.com/tekton-artifacts/team-a/sbom`. Registry permissions must
+separately enforce tenant access; namespace-prefixed paths alone do not provide
+access isolation. Reference artifact URIs are unchanged.
+
+Each uploaded OCI manifest receives a retention tag of the form
+`sha256-<full manifest digest hex>`. TaskRun status continues to use the immutable
+`@sha256:<manifest digest>` reference. Separate manifest tags prevent subsequent
+uploads from leaving earlier manifests untagged. They protect against
+untagged-manifest cleanup, but administrators must still configure registry
+retention policies to preserve artifacts for the required lifetime; tags do not
+prevent deletion by other retention rules.
 
 | Priority | Source | Scope |
 |----------|--------|-------|
@@ -54,7 +73,6 @@ data:
   oci-repository: "registry.example.com/tekton-artifacts"
   inline-threshold: "512"
   insecure: "false"
-  oci.credentialsSecret: "registry-creds"
   oci.attachReferrers: "true"
   oci.tagPattern: "{{namespace}}.{{taskrun}}.{{artifact}}"
   oci.groupByPipelineRun: "false"
@@ -135,6 +153,15 @@ Only the following annotations are supported at the Pipeline/PipelineRun level. 
 | `tekton.dev/artifact-storage-oci-repository` | string | Base OCI repository URL (must not be empty) |
 | `tekton.dev/artifact-storage-inline-threshold` | integer (0-1024) | Max bytes for inline storage in status |
 
+The inline threshold (up to 1024 bytes) applies to each artifact's base64-encoded
+content. Kubernetes separately limits each container's entire termination message
+to 4096 bytes. That message includes all inline artifacts, Task and Step results,
+Task and Step provenance, and JSON serialization overhead. When a backend is
+configured, an artifact is uploaded there if it exceeds the inline threshold or
+if inlining it would push the combined termination message above 4096 bytes.
+The entrypoint checks all collected outputs together and can move an earlier
+inline artifact to the backend when a later output makes the message too large.
+
 ### Validation
 
 Invalid configurations are rejected at admission time (when you create the resource), not at runtime. For example:
@@ -142,6 +169,33 @@ Invalid configurations are rejected at admission time (when you create the resou
 - Setting `oci-repository` without `enabled: true` is rejected
 - Invalid boolean or integer annotation values are rejected
 - The error message includes the full field path (e.g. `spec.pipelineSpec.tasks[0].taskSpec.artifacts`)
+
+## Artifact Registry Credentials
+
+When artifact storage is enabled with the `oci` backend, the controller needs credentials to push and pull artifacts from the OCI registry. Credentials are resolved using a two-method fallback chain:
+
+### Method 1: Dedicated Secret (recommended)
+
+Create a Kubernetes Secret named `tekton-artifact-registry-credentials` in the Tekton Pipelines installation namespace (typically `tekton-pipelines`). This secret is used exclusively for artifact operations and is independent of any user-level credentials.
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tekton-artifact-registry-credentials
+  namespace: tekton-pipelines
+type: kubernetes.io/dockerconfigjson
+data:
+  .dockerconfigjson: <base64-encoded docker config JSON>
+```
+
+The secret name `tekton-artifact-registry-credentials` is hardcoded and cannot be changed. Only a cluster administrator with access to the Tekton installation namespace can create or modify this secret.
+
+When this secret exists, its credentials are mounted into task pods at `/tekton/artifacts/.docker/config.json` and used by the entrypoint to authenticate with the artifact registry. The entrypoint loads these credentials as a dedicated keychain and combines them with the default keychain using a multi-keychain approach, so artifact credentials do not interfere with user-provided credentials for other registries.
+
+### Method 2: ServiceAccount ImagePullSecrets (fallback)
+
+If the `tekton-artifact-registry-credentials` secret does not exist, the controller falls back to resolving credentials from the ServiceAccount's `imagePullSecrets` associated with the PipelineRun or TaskRun. This method requires no additional configuration beyond the standard Kubernetes ServiceAccount setup.
 
 ## Artifact Provenance Data
 Artifacts fall into two categories:

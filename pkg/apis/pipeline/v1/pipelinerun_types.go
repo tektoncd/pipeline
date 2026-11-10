@@ -605,6 +605,8 @@ const (
 	GracefullyStoppedSkip SkippingReason = "PipelineRun was gracefully stopped"
 	// MissingResultsSkip means the task was skipped because it's missing necessary results
 	MissingResultsSkip SkippingReason = "Results were missing"
+	// MissingArtifactsSkip means the task was skipped because it's missing necessary artifacts
+	MissingArtifactsSkip SkippingReason = "Artifacts were missing"
 	// PipelineTimedOutSkip means the task was skipped because the PipelineRun has passed its overall timeout.
 	PipelineTimedOutSkip SkippingReason = "PipelineRun timeout has been reached"
 	// TasksTimedOutSkip means the task was skipped because the PipelineRun has passed its Timeouts.Tasks.
