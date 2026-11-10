@@ -1360,6 +1360,7 @@ _Appears in:_
 | `PipelineRun was gracefully cancelled` | GracefullyCancelledSkip means the task was skipped because the pipeline run has been gracefully cancelled<br /> |
 | `PipelineRun was gracefully stopped` | GracefullyStoppedSkip means the task was skipped because the pipeline run has been gracefully stopped<br /> |
 | `Results were missing` | MissingResultsSkip means the task was skipped because it's missing necessary results<br /> |
+| `Artifacts were missing` | MissingArtifactsSkip means the task was skipped because it's missing necessary artifacts<br /> |
 | `PipelineRun timeout has been reached` | PipelineTimedOutSkip means the task was skipped because the PipelineRun has passed its overall timeout.<br /> |
 | `PipelineRun Tasks timeout has been reached` | TasksTimedOutSkip means the task was skipped because the PipelineRun has passed its Timeouts.Tasks.<br /> |
 | `PipelineRun Finally timeout has been reached` | FinallyTimedOutSkip means the task was skipped because the PipelineRun has passed its Timeouts.Finally.<br /> |

@@ -18,12 +18,13 @@ package entrypoint
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
-
 	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,6 +37,7 @@ import (
 	"cel.dev/cel-go/cel"
 	"github.com/tektoncd/pipeline/internal/artifactref"
 	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1/types"
+	"github.com/tektoncd/pipeline/pkg/artifactstorage"
 	"github.com/tektoncd/pipeline/pkg/entrypoint/pipeline"
 	"github.com/tektoncd/pipeline/pkg/internal/resultref"
 	"github.com/tektoncd/pipeline/pkg/result"
@@ -174,11 +176,28 @@ type Entrypointer struct {
 	// StepWhenExpressions     a list of when expression to decide if the step should be skipped
 	StepWhenExpressions v1.StepWhenExpressions
 
-	// ArtifactsDirectory is the directory to find artifacts, defaults to pipeline.ArtifactsDir
+	// ArtifactsDirectory holds artifact metadata and the shared inline budget; defaults to pipeline.ArtifactsDir.
 	ArtifactsDirectory string
 	// CompressTerminationMessage enables flate compression of termination messages
 	// to fit more results in the 4KB Kubernetes limit.
 	CompressTerminationMessage bool
+
+	// ArtifactInputs are artifacts to download before step execution.
+	ArtifactInputs []ArtifactInput
+	// ArtifactOutputs are artifacts to upload after step execution.
+	ArtifactOutputs []ArtifactOutput
+	// ArtifactInlineThreshold is the size in bytes below which content artifacts
+	// are base64-inlined in the termination message instead of uploaded.
+	ArtifactInlineThreshold int
+	// ArtifactProvider is the storage backend for uploading/downloading content
+	// artifacts. May be nil when artifact storage is disabled.
+	ArtifactProvider artifactstorage.Provider
+	// ArtifactTaskRun is the TaskRun name.
+	ArtifactTaskRun string
+	// ArtifactPipelineRun is the PipelineRun name (empty for standalone TaskRuns).
+	ArtifactPipelineRun string
+	// ArtifactNamespace is the namespace where the workload runs.
+	ArtifactNamespace string
 }
 
 // Waiter encapsulates waiting for files to exist.
@@ -260,6 +279,56 @@ func (e Entrypointer) Go() error {
 			slog.Error("Error while substituting step artifacts:", slog.Any("error", err))
 		}
 
+		// Download input artifacts before step execution, unless the
+		// artifact-fetch init container already handled it (indicated
+		// by the marker file).
+		if !artifactsFetched() {
+			for _, input := range e.ArtifactInputs {
+				if input.Reference {
+					continue
+				}
+				if dlErr := DownloadArtifact(ctx, input, e.ArtifactProvider); dlErr != nil {
+					err = fmt.Errorf("downloading artifact %s: %w", input.Name, dlErr)
+					break
+				}
+			}
+		}
+
+		// Create output artifact directories so steps can write to them.
+		// For Content artifacts: Path is a directory and the step writes files into the directory.
+		// For Reference artifacts: Path is a .uri file and the step writes a URI.
+		for _, ao := range e.ArtifactOutputs {
+			dir := ao.Path
+			if ao.Type == v1.ArtifactTypeReference {
+				dir = filepath.Dir(ao.Path)
+			}
+			if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+				slog.Error("Error creating artifact output directory", slog.String("name", ao.Name), slog.Any("error", mkErr))
+			}
+		}
+
+		// Snapshot directory fingerprints so we only upload artifacts this step
+		// changed. A fingerprint covers file paths, sizes, and modification
+		// times — catching both new files and in-place overwrites that a simple
+		// file count would miss.
+		preStepFingerprints := make(map[string]string)
+		for _, ao := range e.ArtifactOutputs {
+			if ao.Type == v1.ArtifactTypeReference {
+				continue
+			}
+			if _, statErr := os.Stat(ao.Path); os.IsNotExist(statErr) {
+				preStepFingerprints[ao.Name] = ""
+				continue
+			}
+			fp, fpErr := dirFingerprint(ao.Path)
+			if fpErr != nil {
+				err = fmt.Errorf("artifact %s: output directory contains unreadable files before step execution: %w", ao.Name, fpErr)
+				slog.Error("Cannot fingerprint artifact output dir before step", slog.String("name", ao.Name), slog.Any("error", fpErr))
+				break
+			}
+			preStepFingerprints[ao.Name] = fp
+		}
+
 		ctx, cancel = context.WithCancel(ctx)
 		if e.Timeout != nil && *e.Timeout > time.Duration(0) {
 			ctx, cancel = context.WithTimeout(ctx, *e.Timeout)
@@ -274,10 +343,107 @@ func (e Entrypointer) Go() error {
 		allowExec, err1 := e.allowExec()
 
 		switch {
+		case err != nil:
+			// Artifact download failed (e.g. digest mismatch) — do not run the step.
 		case err1 != nil:
 			err = err1
 		case allowExec:
 			err = e.Runner.Run(ctx, e.Command...)
+			// Upload output artifacts after successful step execution
+			var budget *InlineBudgetTracker
+			if err == nil && e.ArtifactInlineThreshold > 0 {
+				var budgetErr error
+				budgetFile := pipeline.InlineBudgetFile
+				if e.ArtifactsDirectory != "" {
+					budgetFile = filepath.Join(e.ArtifactsDirectory, filepath.Base(pipeline.InlineBudgetFile))
+				}
+				budget, budgetErr = NewInlineBudgetTracker(budgetFile, pipeline.PodInlineBudget)
+				if budgetErr != nil {
+					err = fmt.Errorf("loading inline budget: %w", budgetErr)
+					slog.Error("Failed to load inline budget tracker", slog.Any("error", budgetErr))
+					output = append(output, e.outputRunResult(budgetErr.Error()))
+				}
+			}
+			var pendingResultsSize int
+			if err == nil && len(e.ArtifactOutputs) > 0 {
+				pendingResultsSize, err = e.estimatePendingResultsBytes()
+				if err != nil {
+					slog.Error("Failed to estimate pending termination message size", slog.Any("error", err))
+					output = append(output, e.outputRunResult(err.Error()))
+				}
+			}
+			if err == nil {
+				uploadCtx := ctx
+				meta := ArtifactMetadata{
+					TaskRun:     e.ArtifactTaskRun,
+					PipelineRun: e.ArtifactPipelineRun,
+					Namespace:   e.ArtifactNamespace,
+				}
+				for _, ao := range e.ArtifactOutputs {
+					if ao.Type == v1.ArtifactTypeReference {
+						if _, statErr := os.Stat(ao.Path); os.IsNotExist(statErr) {
+							continue
+						}
+					} else {
+						afterFP, fpErr := dirFingerprint(ao.Path)
+						if fpErr != nil {
+							err = fmt.Errorf("artifact %s: output directory contains unreadable files: %w", ao.Name, fpErr)
+							slog.Error("Cannot fingerprint artifact output dir after step", slog.String("name", ao.Name), slog.Any("error", fpErr))
+							output = append(output, e.outputRunResult(fpErr.Error()))
+							break
+						}
+						if afterFP == preStepFingerprints[ao.Name] {
+							continue
+						}
+					}
+					av, uploadErr := UploadArtifact(uploadCtx, ao, e.ArtifactProvider, e.ArtifactInlineThreshold, budget, meta)
+					if uploadErr != nil {
+						err = mapUploadContextError(ctx, uploadErr, ao.Name)
+						slog.Error("Error uploading artifact", slog.String("name", ao.Name), slog.Any("error", uploadErr))
+						if !IsContextDeadlineError(err) && !IsContextCanceledError(err) {
+							output = append(output, e.outputRunResult(uploadErr.Error()))
+						}
+						break
+					}
+					avJSON, jsonErr := json.Marshal(av)
+					if jsonErr != nil {
+						err = fmt.Errorf("marshalling artifact value %s: %w", ao.Name, jsonErr)
+						break
+					}
+					newEntry := result.RunResult{
+						Key:        "artifact-" + ao.Name,
+						Value:      string(avJSON),
+						ResultType: result.StepArtifactsResultType,
+					}
+					if av.Inline != "" && e.ArtifactProvider != nil && ao.Repository != "" {
+						if wouldOverflowTerminationMessage(output, newEntry, pendingResultsSize) {
+							slog.Info("Inline artifact would overflow termination message, falling back to backend",
+								slog.String("name", ao.Name))
+							if budget != nil {
+								if refundErr := budget.Refund(len(av.Inline)); refundErr != nil {
+									slog.Warn("Failed to refund inline budget", slog.String("name", ao.Name), slog.Any("error", refundErr))
+								}
+							}
+							av, uploadErr = UploadArtifact(uploadCtx, ao, e.ArtifactProvider, 0, nil, meta)
+							if uploadErr != nil {
+								err = mapUploadContextError(ctx, uploadErr, ao.Name)
+								slog.Error("Error uploading artifact to backend", slog.String("name", ao.Name), slog.Any("error", uploadErr))
+								if !IsContextDeadlineError(err) && !IsContextCanceledError(err) {
+									output = append(output, e.outputRunResult(uploadErr.Error()))
+								}
+								break
+							}
+							avJSON, jsonErr = json.Marshal(av)
+							if jsonErr != nil {
+								err = fmt.Errorf("marshalling artifact value %s: %w", ao.Name, jsonErr)
+								break
+							}
+							newEntry.Value = string(avJSON)
+						}
+					}
+					output = append(output, newEntry)
+				}
+			}
 		default:
 			slog.Info("Step was skipped due to when expressions were evaluated to false.")
 			output = append(output, e.outputRunResult(TerminationReasonSkipped))
@@ -354,7 +520,11 @@ func (e Entrypointer) Go() error {
 	}
 
 	if e.ResultExtractionMethod == ResultExtractionMethodTerminationMessage {
-		e.appendArtifactOutputs(&output)
+		artifacts, artifactErr := e.readArtifactOutputs()
+		if artifactErr != nil {
+			return artifactErr
+		}
+		output = append(output, artifacts...)
 	}
 
 	return err
@@ -371,14 +541,13 @@ func readArtifacts(fp string, resultType result.ResultType) ([]result.RunResult,
 	return []result.RunResult{{Key: fp, Value: string(file), ResultType: resultType}}, nil
 }
 
-func (e Entrypointer) appendArtifactOutputs(output *[]result.RunResult) {
+func (e Entrypointer) readArtifactOutputs() ([]result.RunResult, error) {
 	// step artifacts
 	fp := filepath.Join(e.StepMetadataDir, "artifacts", "provenance.json")
 	artifacts, err := readArtifacts(fp, result.StepArtifactsResultType)
 	if err != nil {
-		log.Fatalf("Error while handling step artifacts: %s", err)
+		return nil, fmt.Errorf("reading step artifact provenance: %w", err)
 	}
-	*output = append(*output, artifacts...)
 
 	artifactsDir := pipeline.ArtifactsDir
 	// task artifacts
@@ -386,11 +555,11 @@ func (e Entrypointer) appendArtifactOutputs(output *[]result.RunResult) {
 		artifactsDir = e.ArtifactsDirectory
 	}
 	fp = filepath.Join(artifactsDir, "provenance.json")
-	artifacts, err = readArtifacts(fp, result.TaskRunArtifactsResultType)
+	taskArtifacts, err := readArtifacts(fp, result.TaskRunArtifactsResultType)
 	if err != nil {
-		log.Fatalf("Error while handling task artifacts: %s", err)
+		return nil, fmt.Errorf("reading task artifact provenance: %w", err)
 	}
-	*output = append(*output, artifacts...)
+	return append(artifacts, taskArtifacts...), nil
 }
 
 func (e Entrypointer) allowExec() (bool, error) {
@@ -905,6 +1074,123 @@ func writeToTempFile(v string) (*os.File, error) {
 		return nil, err
 	}
 	return tmp, nil
+}
+
+// mapUploadContextError converts a standard context error from an artifact
+// upload into the custom ContextError type so the status handling switch
+// reports the correct termination reason. It only maps when the step context
+// itself is in the matching error state; a provider-internal timeout (e.g.
+// per-request HTTP deadline) produces the same wrapped error but should not
+// be classified as step timeout.
+func mapUploadContextError(ctx context.Context, uploadErr error, artifactName string) error {
+	if errors.Is(uploadErr, context.DeadlineExceeded) && ctx.Err() == context.DeadlineExceeded {
+		return ErrContextDeadlineExceeded
+	}
+	if errors.Is(uploadErr, context.Canceled) && ctx.Err() == context.Canceled {
+		return ErrContextCanceled
+	}
+	return fmt.Errorf("uploading artifact %s: %w", artifactName, uploadErr)
+}
+
+// dirFingerprint returns a hex-encoded hash of a directory's file tree.
+// It hashes each file's relative path and full contents so that any change
+// — including overwrites that preserve size and modification time (e.g.
+// cp -p) — produces a different fingerprint.
+// An error is returned if any file or directory entry cannot be read, so the
+// caller can treat the directory as changed rather than silently skipping
+// unreadable artifacts.
+func dirFingerprint(dir string) (string, error) {
+	h := sha256.New()
+	var walkErr error
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			walkErr = fmt.Errorf("walking %s: %w", path, err)
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel(dir, path)
+		content, readErr := os.ReadFile(path) //nolint:gosec // path is within the artifact output dir owned by this pod
+		if readErr != nil {
+			walkErr = fmt.Errorf("reading %s: %w", path, readErr)
+			return nil
+		}
+		fmt.Fprintf(h, "%s\x00", rel)
+		h.Write(content)
+		h.Write([]byte{0})
+		return nil
+	})
+	if walkErr != nil {
+		return "", walkErr
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// wouldOverflowTerminationMessage checks whether adding newEntry to the
+// current output, combined with the estimated size of pending task/step
+// results and provenance, would exceed the Kubernetes termination message limit.
+func wouldOverflowTerminationMessage(output []result.RunResult, newEntry result.RunResult, pendingResultsSize int) bool {
+	trial := make([]result.RunResult, len(output)+1)
+	copy(trial, output)
+	trial[len(output)] = newEntry
+	data, err := json.Marshal(trial)
+	if err != nil {
+		return true
+	}
+	return len(data)+pendingResultsSize > termination.MaxContainerTerminationMessageLength
+}
+
+// estimatePendingResultsBytes pre-reads task and step result and provenance files and
+// estimates how many bytes they will contribute to the termination message.
+// This lets the artifact upload loop avoid inlining when the total message
+// would overflow.
+func (e Entrypointer) estimatePendingResultsBytes() (int, error) {
+	total := 0
+	resultPath := pipeline.DefaultResultPath
+	if e.ResultsDirectory != "" {
+		resultPath = e.ResultsDirectory
+	}
+	for _, name := range e.Results {
+		if name == "" {
+			continue
+		}
+		if data, err := os.ReadFile(filepath.Join(resultPath, name)); err == nil {
+			entry := result.RunResult{Key: name, Value: string(data), ResultType: result.TaskRunResultType}
+			if b, err := json.Marshal(entry); err == nil {
+				total += len(b) + 1
+			}
+		}
+	}
+	stepResultPath := filepath.Join(e.StepMetadataDir, "results")
+	if e.ResultsDirectory != "" {
+		stepResultPath = e.ResultsDirectory
+	}
+	for _, name := range e.StepResults {
+		if name == "" {
+			continue
+		}
+		if data, err := os.ReadFile(filepath.Join(stepResultPath, name)); err == nil {
+			entry := result.RunResult{Key: name, Value: string(data), ResultType: result.StepResultType}
+			if b, err := json.Marshal(entry); err == nil {
+				total += len(b) + 1
+			}
+		}
+	}
+	if e.ResultExtractionMethod == ResultExtractionMethodTerminationMessage {
+		artifacts, err := e.readArtifactOutputs()
+		if err != nil {
+			return 0, err
+		}
+		for _, entry := range artifacts {
+			data, err := json.Marshal(entry)
+			if err != nil {
+				return 0, fmt.Errorf("marshalling artifact provenance: %w", err)
+			}
+			total += len(data) + 1
+		}
+	}
+	return total, nil
 }
 
 func replaceValue(regex *regexp.Regexp, src string, stepDir string, getValue func(string, string) (string, error)) (string, error) {

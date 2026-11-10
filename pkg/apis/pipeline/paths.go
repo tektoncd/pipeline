@@ -33,8 +33,8 @@ const (
 
 	ArtifactsDir = "/tekton/artifacts"
 
-	// ArtifactsFetchedFile is the marker file written by the artifact-fetch
-	// init container after all content input artifacts have been downloaded.
-	// Steps check for this file to skip redundant downloads.
-	ArtifactsFetchedFile = ArtifactsDir + "/.fetched"
+	// ArtifactDockerConfigFile is the path where the pod builder writes
+	// OCI registry credentials so the entrypoint can authenticate without
+	// exposing the JSON in CLI arguments.
+	ArtifactDockerConfigFile = ArtifactsDir + "/.docker/config.json"
 )

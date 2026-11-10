@@ -428,6 +428,7 @@ func (trr *TaskRunResult) convertFrom(ctx context.Context, source v1.TaskRunResu
 
 func (t *TaskRunStepArtifact) convertFrom(ctx context.Context, source v1.TaskRunStepArtifact) {
 	t.Name = source.Name
+	t.BuildOutput = source.Subject
 	for _, v := range source.Values {
 		new := ArtifactValue{}
 		new.convertFrom(ctx, v)
@@ -437,6 +438,7 @@ func (t *TaskRunStepArtifact) convertFrom(ctx context.Context, source v1.TaskRun
 
 func (t TaskRunStepArtifact) convertTo(ctx context.Context, sink *v1.TaskRunStepArtifact) {
 	sink.Name = t.Name
+	sink.Subject = t.BuildOutput
 	for _, v := range t.Values {
 		new := v1.ArtifactValue{}
 		v.convertTo(ctx, &new)
