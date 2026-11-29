@@ -31,7 +31,7 @@ to specify `debug` in a `taskRun`.
 ## Debugging TaskRuns
 
 The following provides explanation on how Debugging TaskRuns is possible through Tekton. To understand how to use 
-the debug spec for TaskRuns follow the [TaskRun Debugging Documentation](taskruns.md#debugging-a-taskrun).
+the debug spec for TaskRuns follow the [TaskRun Debugging Documentation](monitor-and-debug-taskruns.md#debugging-a-taskrun).
 
 ### Breakpoint on Failure
 

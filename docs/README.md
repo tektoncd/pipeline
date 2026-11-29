@@ -62,7 +62,7 @@ To get started, complete the [Tekton Pipelines Tutorial](https://tekton.dev/docs
 See the following topics to learn how to use Tekton Pipelines in your project:
 
 - [Creating a Task](tasks.md)
-- [Running a standalone Task](taskruns.md)
+- [Running a standalone Task](run-a-task.md)
 - [Creating a Pipeline](pipelines.md)
 - [Running a Pipeline](pipelineruns.md)
 - [Defining Workspaces](workspaces.md)

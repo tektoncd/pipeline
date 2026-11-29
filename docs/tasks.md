@@ -447,9 +447,9 @@ steps:
 
 #### Breakpoint on failure with `onError`
 
-[Debugging](taskruns.md#debugging-a-taskrun) a taskRun is supported to debug a container and comes with a set of
-[tools](taskruns.md#debug-environment) to declare the step as a failure or a success. Specifying
-[breakpoint](taskruns.md#breakpoint-on-failure) at the `taskRun` level overrides ignoring a step error using `onError`.
+[Debugging](monitor-and-debug-taskruns.md#debugging-a-taskrun) a taskRun is supported to debug a container and comes with a set of
+[tools](monitor-and-debug-taskruns.md#debug-environment) to declare the step as a failure or a success. Specifying
+[breakpoint](monitor-and-debug-taskruns.md#breakpoint-on-failure) at the `taskRun` level overrides ignoring a step error using `onError`.
 
 #### Redirecting step output streams with `stdoutConfig` and `stderrConfig`
 
@@ -799,7 +799,7 @@ and the [`Workspaces` in a `TaskRun`](../examples/v1/taskruns/workspace.yaml) ex
 
 ### Propagated `Workspaces`
 
-Workspaces can be propagated to embedded task specs, not referenced Tasks. For more information, see [Propagated Workspaces](taskruns.md#propagated-workspaces).
+Workspaces can be propagated to embedded task specs, not referenced Tasks. For more information, see [Propagated Workspaces](configure-taskrun.md#propagated-workspaces).
 
 ### Emitting Results
 
@@ -1146,7 +1146,7 @@ The `sidecars` field specifies a list of [`Containers`](https://kubernetes.io/do
 to run alongside the `Steps` in your `Task`. You can use `Sidecars` to provide auxiliary functionality, such as
 [Docker in Docker](https://hub.docker.com/_/docker) or running a mock API server that your app can hit during testing.
 `Sidecars` spin up before your `Task` executes and are deleted after the `Task` execution completes.
-For further information, see [`Sidecars` in `TaskRuns`](taskruns.md#specifying-sidecars).
+For further information, see [`Sidecars` in `TaskRuns`](configure-taskrun.md#specifying-sidecars).
 
 **Note**: Starting in v0.62 you can enable native Kubernetes sidecar support using the `enable-kubernetes-sidecar` feature flag ([see instructions](./additional-configs.md#customizing-the-pipelines-controller-behavior)). If kubernetes does not wait for your sidecar application to be ready, use a `startupProbe` to help kubernetes identify when it is ready.
 

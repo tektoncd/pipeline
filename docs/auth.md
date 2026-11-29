@@ -843,7 +843,7 @@ in the message then you can safely ignore it.
 
 This can most easily be resolved by ensuring that each Step executing in your
 Task and TaskRun runs with the same UID. A blanket UID can be set with [a
-TaskRun's `Pod template` field](./taskruns.md#specifying-a-pod-template).
+TaskRun's `Pod template` field](./configure-taskrun.md#specifying-a-pod-template).
 
 If you require Steps to run with different UIDs then you should disable
 Tekton's built-in credential initialization and use Workspaces to mount

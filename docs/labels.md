@@ -34,7 +34,7 @@ and then to the associated `Pods`. As for `Pipeline` and `PipelineRun`, if a lab
 `TaskRun`, the label in `TaskRun` takes precedence.
 
 - For standalone `TaskRuns` (that is, ones not executing as part of a `Pipeline`), labels
-propagate from the [referenced `Task`](taskruns.md#specifying-the-target-task), if one exists, to
+propagate from the [referenced `Task`](run-a-task.md#specifying-the-target-task), if one exists, to
 the corresponding `TaskRun`, and then to the associated `Pod`. The same as above applies.
 
 ## Automatic labeling
@@ -65,7 +65,7 @@ Tekton automatically adds labels to Tekton entities as described in the followin
 		</tr>
 		<tr>
 			<td><code>tekton.dev/task</code></td>
-			<td><code>TaskRuns</code> that <a href="taskruns.md#specifying-the-target-task">reference an existing </code>Task</code></a>.</td>
+			<td><code>TaskRuns</code> that <a href="run-a-task.md#specifying-the-target-task">reference an existing </code>Task</code></a>.</td>
 			<td><code>Pods</code></td>
 			<td>Name of the <code>Task</code> that the <code>TaskRun</code> references.</td>
 		</tr>
@@ -120,5 +120,5 @@ and then to the associated `Pods`. As for `Pipeline` and `PipelineRun`, if a ann
 `TaskRun`, the annotation in `TaskRun` takes precedence.
 
 - For standalone `TaskRuns` (that is, ones not executing as part of a `Pipeline`), annotations
-propagate from the [referenced `Task`](taskruns.md#specifying-the-target-task), if one exists, to
+propagate from the [referenced `Task`](run-a-task.md#specifying-the-target-task), if one exists, to
 the corresponding `TaskRun`, and then to the associated `Pod`. The same as above applies.

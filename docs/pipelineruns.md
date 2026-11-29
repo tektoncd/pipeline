@@ -178,7 +178,7 @@ spec:
 ```
 
 The syntax and caveats are similar to using `Tekton Bundles` for  `Task` references
-in [Pipelines](pipelines.md#tekton-bundles) or [TaskRuns](taskruns.md#tekton-bundles).
+in [Pipelines](pipelines.md#tekton-bundles) or [TaskRuns](run-a-task.md#tekton-bundles).
 
 `Tekton Bundles` may be constructed with any toolsets that produce valid OCI image artifacts
 so long as the artifact adheres to the [contract](tekton-bundle-contracts.md).
@@ -990,7 +990,7 @@ along with `securityContext` from the `pipelineRun.spec.podTemplate`. The task w
 For more details on timeout overrides, precedence rules, validation, and practical examples, see [Overriding Individual Task Timeouts](#overriding-individual-task-timeouts) in the failure timeout section.
 
 `PipelineTaskRunSpec` may also contain `StepSpecs` and `SidecarSpecs`; see
-[Overriding `Task` `Steps` and `Sidecars`](./taskruns.md#overriding-task-steps-and-sidecars) for more information.
+[Overriding `Task` `Steps` and `Sidecars`](./configure-taskrun.md#configuring-task-steps-and-sidecars-in-a-taskrun) for more information.
 
 The optional annotations and labels can be added under a `Metadata` field as for a specific running context.
 
@@ -1545,7 +1545,7 @@ Your `PipelineRun`'s `status` field can contain the following fields:
 
 As your `PipelineRun` executes, its `status` field accumulates information on the execution of each `TaskRun`
 as well as the `PipelineRun` as a whole. This information includes the name of the pipeline `Task` associated
-to a `TaskRun`, the complete [status of the `TaskRun`](taskruns.md#monitoring-execution-status) and details
+to a `TaskRun`, the complete [status of the `TaskRun`](monitor-and-debug-taskruns.md#monitoring-execution-status) and details
 about `whenExpressions` that may be associated to a `TaskRun`.
 
 The following example shows an extract from the `status` field of a `PipelineRun` that has executed successfully:

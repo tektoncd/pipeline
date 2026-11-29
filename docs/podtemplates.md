@@ -20,7 +20,7 @@ Except for the `env` and `volumes` fields, other fields that exist in both the g
 The `env` and `volumes` fields are merged by the `name` value in the array elements. If the item's `name` is the same, the item from `TaskRun` or `PipelineRun` will be used.
 
 See the following for examples of specifying a Pod template:
-- [Specifying a Pod template for a `TaskRun`](./taskruns.md#specifying-a-pod-template)
+- [Specifying a Pod template for a `TaskRun`](./configure-taskrun.md#specifying-a-pod-template)
 - [Specifying a Pod template for a `PipelineRun`](./pipelineruns.md#specifying-a-pod-template)
 
 ## Parameter Substitution in Pod Templates

@@ -1513,7 +1513,7 @@ You can specify a list of one or more final tasks under `finally` section. `fina
 in parallel after all `PipelineTasks` under `tasks` have completed regardless of success or error. `finally` tasks are very
 similar to `PipelineTasks` under `tasks` section and follow the same syntax. Each `finally` task must have a
 [valid](https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names) `name` and a [taskRef or
-taskSpec](taskruns.md#specifying-the-target-task). For example:
+taskSpec](run-a-task.md#specifying-the-target-task). For example:
 
 ```yaml
 spec:

@@ -361,7 +361,7 @@ spec:
     ...
 ```
 
-Note that the `securityContext` from `StepAction` will overwrite the `securityContext` from [`TaskRun`](./taskruns.md/#example-of-running-step-containers-as-a-non-root-user).
+Note that the `securityContext` from `StepAction` will overwrite the `securityContext` from [`TaskRun`](./taskruns-reference.md#example-of-running-step-containers-as-a-non-root-user).
 
 ### Declaring VolumeMounts
 
