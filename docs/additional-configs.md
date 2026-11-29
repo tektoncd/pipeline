@@ -408,7 +408,7 @@ not running.
   disabled (`"false"`), which means it is disallowed to use the
   `bundle` field.
 
-- `disable-creds-init` - set this flag to `"true"` to [disable Tekton's built-in credential initialization](auth.md#disabling-tektons-built-in-auth)
+- `disable-creds-init` - set this flag to `"true"` to [disable Tekton's built-in credential initialization](auth-model.md#disabling-tektons-built-in-auth)
 and use Workspaces to mount credentials from Secrets instead.
 The default is `false`. For more information, see the [associated issue](https://github.com/tektoncd/pipeline/issues/3399).
 

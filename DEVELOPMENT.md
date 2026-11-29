@@ -261,7 +261,7 @@ as follows.
     --type=kubernetes.io/dockerconfigjson \
     --namespace=tekton-pipelines
     ```
-   See [Configuring authentication for Docker](./docs/auth.md#configuring-authentication-for-docker)
+   See [Configuring authentication for Docker](./docs/authenticate-docker.md#configuring-authentication-for-docker)
    for more detailed information on creating secrets containing registry credentials.
 
 2. Update the `tekton-pipelines-controller` and `tekton-pipelines-webhook` service accounts
