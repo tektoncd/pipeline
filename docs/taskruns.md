@@ -76,7 +76,7 @@ A `TaskRun` definition supports the following fields:
   - [`podTemplate`](#specifying-a-pod-template) - Specifies a [`Pod` template](podtemplates.md) to use as
     the starting point for configuring the `Pods` for the `Task`.
   - [`workspaces`](#specifying-workspaces) - Specifies the physical volumes to use for the
-    [`Workspaces`](workspaces.md#using-workspaces-in-tasks) declared by a `Task`.
+    [`Workspaces`](use-workspaces-in-tasks.md#using-workspaces-in-tasks) declared by a `Task`.
   - [`debug`](#debugging-a-taskrun)- Specifies any breakpoints and debugging configuration for the `Task` execution.
   - [`stepSpecs`](#configuring-task-steps-and-sidecars-in-a-taskrun) - Specifies configuration to use to override the `Task`'s `Step`s.
   - [`sidecarSpecs`](#configuring-task-steps-and-sidecars-in-a-taskrun) - Specifies configuration to use to override the `Task`'s `Sidecar`s.
@@ -466,8 +466,8 @@ workspaces:
 ```
 
 For more information, see the following topics:
-- For information on mapping `Workspaces` to `Volumes`, see [Using `Workspace` variables in `TaskRuns`](workspaces.md#using-workspace-variables-in-taskruns).
-- For a list of supported `Volume` types, see [Specifying `VolumeSources` in `Workspaces`](workspaces.md#specifying-volumesources-in-workspaces).
+- For information on mapping `Workspaces` to `Volumes`, see [Using `Workspace` variables in `TaskRuns`](use-workspaces-in-tasks.md#using-workspace-variables-in-tasks).
+- For a list of supported `Volume` types, see [Specifying `VolumeSources` in `Workspaces`](workspaces-reference.md#specifying-volumesources-in-workspaces).
 - For an end-to-end example, see [`Workspaces` in a `TaskRun`](../examples/v1/taskruns/workspace.yaml).
 
 #### Propagated Workspaces

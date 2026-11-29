@@ -775,7 +775,7 @@ spec:
 
 #### Specifying Workspaces
 
-[`Workspaces`](workspaces.md#using-workspaces-in-tasks) allow you to specify
+[`Workspaces`](use-workspaces-in-tasks.md#using-workspaces-in-tasks) allow you to specify
 one or more volumes that your `Task` requires during execution. It is recommended that `Tasks` uses **at most**
 one writeable `Workspace`. For example:
 
@@ -794,7 +794,7 @@ spec:
       mountPath: /custom/path/relative/to/root
 ```
 
-For more information, see [Using `Workspaces` in `Tasks`](workspaces.md#using-workspaces-in-tasks)
+For more information, see [Using `Workspaces` in `Tasks`](use-workspaces-in-tasks.md#using-workspaces-in-tasks)
 and the [`Workspaces` in a `TaskRun`](../examples/v1/taskruns/workspace.yaml) example YAML file.
 
 ### Propagated `Workspaces`

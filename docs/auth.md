@@ -906,7 +906,7 @@ with differing UIDs cannot share access to the same credential files.
 
 ### What are the effects of making this change?
 
-1. Credentials must now be passed explicitly to Tasks either with [Workspaces](./workspaces.md#using-workspaces-in-tasks),
+1. Credentials must now be passed explicitly to Tasks either with [Workspaces](./use-workspaces-in-tasks.md#using-workspaces-in-tasks),
 environment variables (using [`envFrom`](https://kubernetes.io/docs/concepts/configuration/secret/#use-case-as-container-environment-variables) in your Steps and a Task param to
 specify a Secret), or a custom volume and volumeMount definition.
 

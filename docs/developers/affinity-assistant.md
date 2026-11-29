@@ -1,7 +1,7 @@
 # Affinity Assistant
 
 
-[Specifying `Workspaces` in a `Pipeline`](../workspaces.md#specifying-workspace-order-in-a-pipeline-and-affinity-assistants) explains
+[Specifying `Workspaces` in a `Pipeline`](../use-workspaces-in-pipelines.md#specifying-workspace-order-in-a-pipeline-and-affinity-assistants) explains
 how an affinity assistant is created when a `persistentVolumeClaim` is used as a volume source for a `workspace` in a `pipelineRun`.
 Please refer to the same section for more details on the affinity assistant.
 

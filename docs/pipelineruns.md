@@ -1124,8 +1124,8 @@ spec:
 ```
 
 For more information, see the following topics:
-- For information on mapping `Workspaces` to `Volumes`, see [Specifying `Workspaces` in `PipelineRuns`](workspaces.md#specifying-workspaces-in-pipelineruns).
-- For a list of supported `Volume` types, see [Specifying `VolumeSources` in `Workspaces`](workspaces.md#specifying-volumesources-in-workspaces).
+- For information on mapping `Workspaces` to `Volumes`, see [Specifying `Workspaces` in `PipelineRuns`](use-workspaces-in-pipelines.md#specifying-workspaces-in-pipelineruns).
+- For a list of supported `Volume` types, see [Specifying `VolumeSources` in `Workspaces`](workspaces-reference.md#specifying-volumesources-in-workspaces).
 - For an end-to-end example, see [`Workspaces` in a `PipelineRun`](../examples/v1/pipelineruns/workspaces.yaml).
 
 [`Custom tasks`](pipelines.md#using-custom-tasks) may or may not use workspaces.

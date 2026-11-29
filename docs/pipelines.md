@@ -186,7 +186,7 @@ spec:
 ```
 
 For more information, see:
-- [Using `Workspaces` in `Pipelines`](workspaces.md#using-workspaces-in-pipelines)
+- [Using `Workspaces` in `Pipelines`](use-workspaces-in-pipelines.md#using-workspaces-in-pipelines)
 - The [`Workspaces` in a `PipelineRun`](../examples/v1/pipelineruns/workspaces.yaml) code example
 - The [variables available in a `PipelineRun`](variables.md#variables-available-in-a-pipeline), including `workspaces.<name>.bound`.
 - [Mapping `Workspaces`](https://github.com/tektoncd/community/blob/main/teps/0108-mapping-workspaces.md)
@@ -2088,7 +2088,7 @@ For further information, read [`Matrix`](./matrix.md).
 
 ### Specifying workspaces
 
-If the custom task supports it, you can provide [`Workspaces`](workspaces.md#using-workspaces-in-tasks) to share data with the custom task.
+If the custom task supports it, you can provide [`Workspaces`](use-workspaces-in-tasks.md#using-workspaces-in-tasks) to share data with the custom task.
 
 ```yaml
 spec:
