@@ -19,6 +19,8 @@ package namespace
 import (
 	"context"
 	"fmt"
+	"maps"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,6 +35,7 @@ import (
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	corev1listers "k8s.io/client-go/listers/core/v1"
+	"k8s.io/utils/lru"
 	"knative.dev/pkg/injection"
 	"knative.dev/pkg/logging"
 	"knative.dev/pkg/system"
@@ -47,6 +50,7 @@ const (
 	namespaceDefaultsConfigMapName     = "tekton-config-defaults"
 	configValueTrue                    = "true"
 	exampleConfigKey                   = "_example"
+	effectiveConfigCacheSize           = 256
 
 	defaultTimeoutMinutesKey                = "default-timeout-minutes"
 	defaultServiceAccountKey                = "default-service-account"
@@ -144,9 +148,20 @@ type namespaceConfig struct {
 	flags    map[string]string
 }
 
+type effectiveConfigEntry struct {
+	local  namespaceConfig
+	global config.Config
+	merged *config.Config
+	err    error
+}
+
 // PerNamespaceConfig merges labeled namespace ConfigMaps with the global config.
 type PerNamespaceConfig struct {
 	configMapLister corev1listers.ConfigMapLister
+	waitForSync     func(context.Context) error
+	// ponytail: serialize cache misses; use per-namespace locks if merge contention matters.
+	cacheMu sync.Mutex
+	cache   *lru.Cache
 }
 
 type sharedPerNamespaceConfig struct {
@@ -156,13 +171,22 @@ type sharedPerNamespaceConfig struct {
 
 type sharedPerNamespaceConfigKey struct{}
 
-// WithSharedPerNamespaceConfig makes NewPerNamespaceConfig return one shared instance for the derived context.
+// WithSharedPerNamespaceConfig makes the constructors return one shared instance for the derived context.
 func WithSharedPerNamespaceConfig(ctx context.Context) context.Context {
 	return context.WithValue(ctx, sharedPerNamespaceConfigKey{}, &sharedPerNamespaceConfig{})
 }
 
 // NewPerNamespaceConfig starts and syncs a filtered ConfigMap informer.
 func NewPerNamespaceConfig(ctx context.Context, kubeClient kubernetes.Interface) *PerNamespaceConfig {
+	p := NewDeferredPerNamespaceConfig(ctx, kubeClient)
+	// Preserve eager startup for reconcilers; cancellation means they are shutting down.
+	_ = p.waitForSync(ctx)
+	return p
+}
+
+// NewDeferredPerNamespaceConfig starts and syncs the informer on the first enabled merge.
+// The constructor context owns the informer; individual merges can cancel their own waits.
+func NewDeferredPerNamespaceConfig(ctx context.Context, kubeClient kubernetes.Interface) *PerNamespaceConfig {
 	if shared, ok := ctx.Value(sharedPerNamespaceConfigKey{}).(*sharedPerNamespaceConfig); ok {
 		shared.once.Do(func() {
 			shared.config = newPerNamespaceConfig(ctx, kubeClient)
@@ -188,9 +212,36 @@ func newPerNamespaceConfig(ctx context.Context, kubeClient kubernetes.Interface)
 	factory := informers.NewSharedInformerFactoryWithOptions(kubeClient, 0, options...)
 	configMaps := factory.Core().V1().ConfigMaps()
 	_ = configMaps.Informer()
-	factory.Start(ctx.Done())
-	factory.WaitForCacheSync(ctx.Done())
-	return &PerNamespaceConfig{configMapLister: configMaps.Lister()}
+	synced := make(chan struct{})
+	start := sync.OnceFunc(func() {
+		factory.Start(ctx.Done())
+		go func() {
+			factory.WaitForCacheSync(ctx.Done())
+			close(synced)
+		}()
+	})
+	return &PerNamespaceConfig{
+		configMapLister: configMaps.Lister(),
+		cache:           lru.New(effectiveConfigCacheSize),
+		waitForSync: func(requestCtx context.Context) error {
+			if err := requestCtx.Err(); err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			start()
+			select {
+			case <-synced:
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return requestCtx.Err()
+			case <-requestCtx.Done():
+				return requestCtx.Err()
+			}
+		},
+	}
 }
 
 // MergeGlobalConfigWithLocal returns a context containing the namespace overrides.
@@ -204,24 +255,62 @@ func (p *PerNamespaceConfig) MergeGlobalConfigWithLocal(ctx context.Context, nam
 	if cfg.FeatureFlags == nil || !cfg.FeatureFlags.PerNamespaceConfiguration {
 		return ctx, nil
 	}
+	if p.waitForSync != nil {
+		if err := p.waitForSync(ctx); err != nil {
+			return ctx, fmt.Errorf("wait for namespace ConfigMap cache sync: %w", err)
+		}
+	}
 	local := p.get(namespace)
-	if local == nil {
+	if local == nil || (len(local.defaults) == 0 && len(local.flags) == 0) {
 		return ctx, nil
 	}
 
+	effective, err := p.effectiveConfig(ctx, namespace, cfg, local)
+	if err != nil {
+		return ctx, err
+	}
+	// Only Defaults and FeatureFlags participate in the merge. Everything else
+	// comes from the current request, and nothing mutable escapes the cache.
+	merged := *cfg
+	merged.Defaults = effective.Defaults
+	merged.FeatureFlags = effective.FeatureFlags
+	return config.ToContext(ctx, merged.DeepCopy()), nil
+}
+
+func (p *PerNamespaceConfig) effectiveConfig(ctx context.Context, namespace string, cfg *config.Config, local *namespaceConfig) (*config.Config, error) {
+	p.cacheMu.Lock()
+	defer p.cacheMu.Unlock()
+
+	// Store.Load returns fresh copies. Compare values (including the operator
+	// lock list), not pointer identities. Informer ConfigMap data is read-only.
+	if value, ok := p.cache.Get(namespace); ok {
+		entry := value.(effectiveConfigEntry)
+		if maps.Equal(local.defaults, entry.local.defaults) && maps.Equal(local.flags, entry.local.flags) &&
+			reflect.DeepEqual(cfg.Defaults, entry.global.Defaults) && reflect.DeepEqual(cfg.FeatureFlags, entry.global.FeatureFlags) {
+			return entry.merged, entry.err
+		}
+	}
+
+	global := config.Config{Defaults: cfg.Defaults.DeepCopy(), FeatureFlags: cfg.FeatureFlags.DeepCopy()}
+	merged, err := mergeNamespaceConfig(ctx, namespace, &global, local)
+	p.cache.Add(namespace, effectiveConfigEntry{local: *local, global: global, merged: merged, err: err})
+	return merged, err
+}
+
+func mergeNamespaceConfig(ctx context.Context, namespace string, cfg *config.Config, local *namespaceConfig) (*config.Config, error) {
 	logger := logging.FromContext(ctx)
 	operatorBlockList := parseOperatorBlockList(cfg.FeatureFlags.NonOverridableFields)
-	merged := cfg.DeepCopy()
+	merged := *cfg
 
 	if len(local.defaults) > 0 {
 		globalConfig, err := configToDefaultsMap(cfg.Defaults)
 		if err != nil {
-			return ctx, fmt.Errorf("serialize global defaults: %w", err)
+			return nil, fmt.Errorf("serialize global defaults: %w", err)
 		}
 		mergedConfig := mergeConfigMaps(globalConfig, local.defaults, defaultsAllowList, operatorBlockList, logger)
 		mergedDefaults, err := config.NewDefaultsFromMap(mergedConfig)
 		if err != nil {
-			return ctx, fmt.Errorf("parse namespace defaults for %q: %w", namespace, err)
+			return nil, fmt.Errorf("parse namespace defaults for %q: %w", namespace, err)
 		}
 		merged.Defaults = mergedDefaults
 	}
@@ -231,7 +320,7 @@ func (p *PerNamespaceConfig) MergeGlobalConfigWithLocal(ctx context.Context, nam
 		mergedConfig := mergeConfigMaps(globalConfig, local.flags, featureFlagsAllowList, operatorBlockList, logger)
 		mergedFlags, err := config.NewFeatureFlagsFromMap(mergedConfig)
 		if err != nil {
-			return ctx, fmt.Errorf("parse namespace feature flags for %q: %w", namespace, err)
+			return nil, fmt.Errorf("parse namespace feature flags for %q: %w", namespace, err)
 		}
 		merged.FeatureFlags = mergedFlags
 	}
@@ -243,7 +332,7 @@ func (p *PerNamespaceConfig) MergeGlobalConfigWithLocal(ctx context.Context, nam
 		logOverrides(logger, namespace, "feature-flags", local.flags, featureFlagsAllowList, operatorBlockList)
 	}
 
-	return config.ToContext(ctx, merged), nil
+	return &merged, nil
 }
 
 func (p *PerNamespaceConfig) get(namespace string) *namespaceConfig {

@@ -18,6 +18,7 @@ package namespace_test
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 	"testing/synctest"
@@ -36,6 +37,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 	"knative.dev/pkg/injection"
 	"knative.dev/pkg/logging"
 	"knative.dev/pkg/system"
@@ -73,6 +75,56 @@ func TestNewPerNamespaceConfigSharesContextInstance(t *testing.T) {
 	if second := namespaceconfig.NewPerNamespaceConfig(ctx, client); second != first {
 		t.Fatal("NewPerNamespaceConfig returned different instances for a shared context")
 	}
+}
+
+func TestDeferredNamespaceConfigRequestCancellationDoesNotStopSharedInformer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := fakek8s.NewSimpleClientset(th.NewNamespaceDefaultsConfigMap("team-a", map[string]string{"default-timeout-minutes": "120"}))
+		lifetime, stop := context.WithCancel(t.Context())
+		defer stop()
+		releaseList := make(chan struct{})
+		client.PrependReactor("list", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+			select {
+			case <-releaseList:
+			case <-lifetime.Done():
+			}
+			return false, nil, nil
+		})
+		lifetime = namespaceconfig.WithSharedPerNamespaceConfig(lifetime)
+		first := namespaceconfig.NewDeferredPerNamespaceConfig(lifetime, client)
+		second := namespaceconfig.NewDeferredPerNamespaceConfig(lifetime, client)
+		enabled, _ := enabledConfigContext(lifetime)
+		request, cancel := context.WithCancel(enabled)
+		defer cancel()
+		result := make(chan error, 1)
+		go func() {
+			_, err := first.MergeGlobalConfigWithLocal(request, "team-a")
+			result <- err
+		}()
+		synctest.Wait()
+		cancel()
+		if err := <-result; !errors.Is(err, context.Canceled) {
+			t.Fatalf("merge before initial sync returned %v, want cancellation", err)
+		}
+		close(releaseList)
+
+		merged, err := second.MergeGlobalConfigWithLocal(enabled, "team-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := config.FromContext(merged).Defaults.DefaultTimeoutMinutes; got != 120 {
+			t.Errorf("timeout after shared cache sync = %d, want 120", got)
+		}
+		watches := 0
+		for _, action := range client.Actions() {
+			if action.Matches("watch", "configmaps") {
+				watches++
+			}
+		}
+		if watches > 1 {
+			t.Errorf("shared namespace informer opened %d watches, want at most one", watches)
+		}
+	})
 }
 
 func TestNewPerNamespaceConfigRespectsNamespaceScope(t *testing.T) {
@@ -397,6 +449,48 @@ func TestMergeGlobalConfigWithLocalLogsOverridesAtDebugLevel(t *testing.T) {
 			t.Errorf("override diagnostic level = %v, want debug: %s", entry.Level, entry.Message)
 		}
 	}
+	entries = nil
+	if _, err := perNamespaceConfig.MergeGlobalConfigWithLocal(config.ToContext(ctx, cfg.DeepCopy()), "team-a"); err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("unchanged inputs repeated merge diagnostics: %v", entries)
+	}
+}
+
+func TestEffectiveConfigUsesCurrentGlobalConfigAndIsolatesMutations(t *testing.T) {
+	defaults := th.NewNamespaceDefaultsConfigMap("team-a", map[string]string{"default-timeout-minutes": "120"})
+	perNamespaceConfig, _, baseCtx := newPerNamespaceConfig(t, defaults)
+	ctx, cfg := enabledConfigContext(baseCtx)
+	cfg.Defaults.DefaultPodTemplate = &pod.Template{NodeSelector: map[string]string{"arch": "arm64"}}
+	merge := func() *config.Config {
+		t.Helper()
+		merged, err := perNamespaceConfig.MergeGlobalConfigWithLocal(ctx, "team-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return config.FromContext(merged)
+	}
+
+	first := merge()
+	first.Defaults.DefaultPodTemplate.NodeSelector["arch"] = "mutated"
+	first.FeatureFlags.NonOverridableFields = "default-timeout-minutes"
+	second := merge()
+	if got := second.Defaults.DefaultPodTemplate.NodeSelector["arch"]; got != "arm64" {
+		t.Errorf("caller changed cached pod template: got %q, want arm64", got)
+	}
+	if got := second.FeatureFlags.NonOverridableFields; got != "" {
+		t.Errorf("caller changed cached lock list: got %q, want empty", got)
+	}
+
+	cfg.Defaults.DefaultPodTemplate.NodeSelector["arch"] = "amd64"
+	if got := merge().Defaults.DefaultPodTemplate.NodeSelector["arch"]; got != "amd64" {
+		t.Errorf("updated global pod template: got %q, want amd64", got)
+	}
+	cfg.FeatureFlags.NonOverridableFields = "default-timeout-minutes"
+	if got := merge().Defaults.DefaultTimeoutMinutes; got != cfg.Defaults.DefaultTimeoutMinutes {
+		t.Errorf("operator-locked timeout = %d, want global %d", got, cfg.Defaults.DefaultTimeoutMinutes)
+	}
 }
 
 func TestMergeGlobalConfigWithLocalLogsOnlyAfterSuccessfulMerge(t *testing.T) {
@@ -454,5 +548,11 @@ func TestPerNamespaceConfigTracksUpdatesAndNamespaces(t *testing.T) {
 		synctest.Wait()
 		assertConfig("team-alpha", 200, config.DefaultServiceAccountValue)
 		assertConfig("team-beta", 240, "beta-sa")
+
+		if err := client.CoreV1().ConfigMaps("team-alpha").Delete(baseCtx, alpha.Name, metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		assertConfig("team-alpha", config.DefaultConfig.DefaultTimeoutMinutes, config.DefaultServiceAccountValue)
 	})
 }

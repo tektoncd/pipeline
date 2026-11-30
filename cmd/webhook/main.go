@@ -17,10 +17,8 @@ limitations under the License.
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"io"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -37,7 +35,6 @@ import (
 	resolutionv1beta1 "github.com/tektoncd/pipeline/pkg/apis/resolution/v1beta1"
 	admissionv1 "k8s.io/api/admission/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"knative.dev/pkg/apis"
 	kubeclient "knative.dev/pkg/client/injection/kube/client"
 	"knative.dev/pkg/configmap"
 	"knative.dev/pkg/controller"
@@ -45,6 +42,7 @@ import (
 	"knative.dev/pkg/injection/sharedmain"
 	pkgleaderelection "knative.dev/pkg/leaderelection"
 	"knative.dev/pkg/logging"
+	"knative.dev/pkg/reconciler"
 	"knative.dev/pkg/signals"
 	"knative.dev/pkg/system"
 	"knative.dev/pkg/webhook"
@@ -91,9 +89,9 @@ func newDefaultingAdmissionController(name string) func(context.Context, configm
 		store := defaultconfig.NewStore(logging.FromContext(ctx).Named("config-store"))
 		store.WatchConfigs(cmw)
 		// Admission serves all namespaces, unlike the webhook's namespace-scoped secret informer.
-		perNamespaceConfig := nsconfig.NewPerNamespaceConfig(injection.WithNamespaceScope(ctx, ""), kubeclient.Get(ctx))
+		perNamespaceConfig := nsconfig.NewDeferredPerNamespaceConfig(injection.WithNamespaceScope(ctx, ""), kubeclient.Get(ctx))
 
-		return defaulting.NewAdmissionController(ctx,
+		impl := defaulting.NewAdmissionController(ctx,
 
 			// Name of the resource webhook, it is the value of the environment variable WEBHOOK_ADMISSION_CONTROLLER_NAME
 			// default is "webhook.pipeline.tekton.dev"
@@ -105,52 +103,50 @@ func newDefaultingAdmissionController(name string) func(context.Context, configm
 			// The resources to validate and default.
 			types,
 
-			// A function that infuses the context passed to Validate/SetDefaults with custom metadata.
-			func(ctx context.Context) context.Context {
-				merged, err := withPerNamespaceConfig(store.ToContext(ctx), perNamespaceConfig)
-				if err != nil {
-					logging.FromContext(ctx).Warnf("namespace config: %v", err)
-				}
-				return merged
-			},
+			// Config is attached by the wrapper, which has the decoded request.
+			nil,
 
 			// Whether to disallow unknown fields.
 			true,
 		)
+		return withAdmissionConfig(impl, store, perNamespaceConfig)
 	}
 }
 
-func withPerNamespaceConfig(ctx context.Context, perNamespaceConfig *nsconfig.PerNamespaceConfig) (context.Context, error) {
-	req := apis.GetHTTPRequest(ctx)
-	if req == nil || req.Body == nil {
-		return ctx, nil
-	}
+type admissionReconciler interface {
+	controller.Reconciler
+	reconciler.LeaderAware
+	webhook.AdmissionController
+	webhook.StatelessAdmissionController
+}
 
-	body, err := io.ReadAll(req.Body)
-	_ = req.Body.Close()
-	req.Body = io.NopCloser(bytes.NewReader(body))
-	// Admission handles malformed requests; only config merge failures propagate.
-	if err != nil {
-		logging.FromContext(ctx).Debugf("Skipping namespace config: reading admission request body: %v", err)
-		return ctx, nil
-	}
+type admissionConfig struct {
+	admissionReconciler
+	store              *defaultconfig.Store
+	perNamespaceConfig *nsconfig.PerNamespaceConfig
+}
 
-	review := &admissionv1.AdmissionReview{}
-	if err := json.Unmarshal(body, review); err != nil {
-		logging.FromContext(ctx).Debugf("Skipping namespace config: decoding admission review: %v", err)
-		return ctx, nil
-	}
-	if review.Request == nil {
-		return ctx, nil
-	}
+func withAdmissionConfig(impl *controller.Impl, store *defaultconfig.Store, perNamespaceConfig *nsconfig.PerNamespaceConfig) *controller.Impl {
+	// sharedmain discovers the admission handler and leader-election hooks on Reconciler.
+	impl.Reconciler = &admissionConfig{impl.Reconciler.(admissionReconciler), store, perNamespaceConfig}
+	return impl
+}
 
-	namespace := review.Request.Namespace
-	kind := review.Request.Kind.Kind
-	if namespace == "" || (kind != taskRunKind && kind != pipelineRunKind) {
-		return ctx, nil
+func (a *admissionConfig) Admit(ctx context.Context, request *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
+	cfg := a.store.Load()
+	ctx = defaultconfig.ToContext(ctx, cfg)
+	if cfg.FeatureFlags.PerNamespaceConfiguration && request.Namespace != "" &&
+		(request.Kind.Kind == taskRunKind || request.Kind.Kind == pipelineRunKind) {
+		merged, err := a.perNamespaceConfig.MergeGlobalConfigWithLocal(ctx, request.Namespace)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return webhook.MakeErrorStatus("namespace config: %v", err)
+			}
+			logging.FromContext(ctx).Warnf("namespace config: %v", err)
+		}
+		ctx = merged
 	}
-
-	return perNamespaceConfig.MergeGlobalConfigWithLocal(ctx, namespace)
+	return a.admissionReconciler.Admit(ctx, request)
 }
 
 func newValidationAdmissionController(name string) func(context.Context, configmap.Watcher) *controller.Impl {
@@ -159,8 +155,8 @@ func newValidationAdmissionController(name string) func(context.Context, configm
 		store := defaultconfig.NewStore(logging.FromContext(ctx).Named("config-store"))
 		store.WatchConfigs(cmw)
 		// Admission serves all namespaces, unlike the webhook's namespace-scoped secret informer.
-		perNamespaceConfig := nsconfig.NewPerNamespaceConfig(injection.WithNamespaceScope(ctx, ""), kubeclient.Get(ctx))
-		return validation.NewAdmissionController(ctx,
+		perNamespaceConfig := nsconfig.NewDeferredPerNamespaceConfig(injection.WithNamespaceScope(ctx, ""), kubeclient.Get(ctx))
+		impl := validation.NewAdmissionController(ctx,
 
 			// Name of the validation webhook, it is based on the value of the environment variable WEBHOOK_ADMISSION_CONTROLLER_NAME
 			// default is "validation.webhook.pipeline.tekton.dev"
@@ -172,18 +168,13 @@ func newValidationAdmissionController(name string) func(context.Context, configm
 			// The resources to validate and default.
 			types,
 
-			// A function that infuses the context passed to Validate/SetDefaults with custom metadata.
-			func(ctx context.Context) context.Context {
-				merged, err := withPerNamespaceConfig(store.ToContext(ctx), perNamespaceConfig)
-				if err != nil {
-					logging.FromContext(ctx).Warnf("namespace config: %v", err)
-				}
-				return merged
-			},
+			// Config is attached by the wrapper, which has the decoded request.
+			nil,
 
 			// Whether to disallow unknown fields.
 			true,
 		)
+		return withAdmissionConfig(impl, store, perNamespaceConfig)
 	}
 }
 
