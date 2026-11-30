@@ -41,17 +41,17 @@ Further documentation available:
 
 ## Release
 
+### v1.19
+- **Latest Release**: [v1.19.0][v1.19-0] (2026-11-30) ([docs][v1.19-0-docs], [examples][v1.19-0-examples])
+- **Initial Release**: [v1.19.0][v1.19-0] (2026-11-30)
+- **End of Life**: 2026-12-30
+- **Patch Releases**: [v1.19.0][v1.19-0]
+
 ### v1.18 (LTS)
 - **Latest Release**: [v1.18.0][v1.18-0] (2026-10-29) ([docs][v1.18-0-docs], [examples][v1.18-0-examples])
 - **Initial Release**: [v1.18.0][v1.18-0] (2026-10-29)
 - **End of Life**: 2027-10-31
 - **Patch Releases**: [v1.18.0][v1.18-0]
--
-### v1.17
-- **Latest Release**: [v1.17.1][v1.17-1] (2026-10-23) ([docs][v1.17-1-docs], [examples][v1.17-1-examples])
-- **Initial Release**: [v1.17.0][v1.17-0] (2026-10-01)
-- **End of Life**: 2026-10-31
-- **Patch Releases**: [v1.17.0][v1.17-0], [v1.17.1][v1.17-1]
 
 ### v1.15 (LTS)
 - **Latest Release**: [v1.15.5][v1.15-5] (2026-10-23) ([docs][v1.15-5-docs], [examples][v1.15-5-examples])
@@ -71,13 +71,19 @@ Further documentation available:
 - **End of Life**: 2027-01-30
 - **Patch Releases**: [v1.9.0][v1.9-0], [v1.9.2][v1.9-2], [v1.9.3][v1.9-3], [v1.9.9][v1.9-9]
 
+## End of Life Releases
+
 ### v1.6 (LTS)
 - **Latest Release**: [v1.6.8][v1.6-8] (2026-10-23) ([docs][v1.6-8-docs], [examples][v1.6-8-examples])
 - **Initial Release**: [v1.6.0][v1.6-0] (2025-10-31)
 - **End of Life**: 2026-10-31
 - **Patch Releases**: [v1.6.0][v1.6-0], [v1.6.1][v1.6-1], [v1.6.2][v1.6-2], [v1.6.8][v1.6-8]
 
-## End of Life Releases
+### v1.17
+- **Latest Release**: [v1.17.1][v1.17-1] (2026-10-23) ([docs][v1.17-1-docs], [examples][v1.17-1-examples])
+- **Initial Release**: [v1.17.0][v1.17-0] (2026-10-01)
+- **End of Life**: 2026-10-31
+- **Patch Releases**: [v1.17.0][v1.17-0], [v1.17.1][v1.17-1]
 
 ### v1.16
 - **Latest Release**: [v1.16.0][v1.16-0] (2026-08-31) ([docs][v1.16-0-docs], [examples][v1.16-0-examples])
@@ -376,6 +382,7 @@ Older releases are EOL and available on [GitHub][tekton-pipeline-releases].
 [release-notes-standards]:
     https://github.com/tektoncd/community/blob/main/standards.md#release-notes
 
+[v1.19-0]: https://github.com/tektoncd/pipeline/releases/tag/v1.19.0
 [v1.18-0]: https://github.com/tektoncd/pipeline/releases/tag/v1.18.0
 [v1.17-1]: https://github.com/tektoncd/pipeline/releases/tag/v1.17.1
 [v1.17-0]: https://github.com/tektoncd/pipeline/releases/tag/v1.17.0
@@ -506,6 +513,7 @@ Older releases are EOL and available on [GitHub][tekton-pipeline-releases].
 [v0-37-5]: https://github.com/tektoncd/pipeline/releases/tag/v0.37.5
 [v0-37-0]: https://github.com/tektoncd/pipeline/releases/tag/v0.37.0
 
+[v1.19-0-docs]: https://github.com/tektoncd/pipeline/tree/v1.19.0/docs#tekton-pipelines
 [v1.18-0-docs]: https://github.com/tektoncd/pipeline/tree/v1.18.0/docs#tekton-pipelines
 [v1.17-1-docs]: https://github.com/tektoncd/pipeline/tree/v1.17.1/docs#tekton-pipelines
 [v1.17-0-docs]: https://github.com/tektoncd/pipeline/tree/v1.17.0/docs#tekton-pipelines
@@ -579,6 +587,7 @@ Older releases are EOL and available on [GitHub][tekton-pipeline-releases].
 [v0-38-4-docs]: https://github.com/tektoncd/pipeline/tree/v0.38.4/docs#tekton-pipelines
 [v0-37-5-docs]: https://github.com/tektoncd/pipeline/tree/v0.37.5/docs#tekton-pipelines
 
+[v1.19-0-examples]: https://github.com/tektoncd/pipeline/tree/v1.19.0/examples#examples
 [v1.18-0-examples]: https://github.com/tektoncd/pipeline/tree/v1.18.0/examples#examples
 [v1.17-1-examples]: https://github.com/tektoncd/pipeline/tree/v1.17.1/examples#examples
 [v1.17-0-examples]: https://github.com/tektoncd/pipeline/tree/v1.17.0/examples#examples
