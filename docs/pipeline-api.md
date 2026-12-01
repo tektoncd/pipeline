@@ -1783,6 +1783,7 @@ _Appears in:_
 | `taskSpec` _[TaskSpec](#taskspec)_ | TaskSpec contains the Task spec used to instantiate the run, without documentation-only descriptions by default.<br />Descriptions are retained when keep-status-spec-descriptions is true at snapshot creation.<br />See Task.spec (API version: tekton.dev/v1) |  | Schemaless: \{\} <br /> |
 | `provenance` _[Provenance](#provenance)_ | Provenance contains some key authenticated metadata about how a software artifact was built (what sources, what inputs/outputs, etc.). |  | Optional: \{\} <br /> |
 | `spanContext` _object (keys:string, values:string)_ | SpanContext contains tracing span context fields |  |  |
+| `resolvedTaskNamespace` _string_ | ResolvedTaskNamespace is the namespace of the resolved Task, used for<br />cross-namespace StepAction resolution. Set by the controller, not user-modifiable. |  | Optional: \{\} <br /> |
 
 
 #### TaskRunStatusFields
@@ -1811,6 +1812,7 @@ _Appears in:_
 | `taskSpec` _[TaskSpec](#taskspec)_ | TaskSpec contains the Task spec used to instantiate the run, without documentation-only descriptions by default.<br />Descriptions are retained when keep-status-spec-descriptions is true at snapshot creation.<br />See Task.spec (API version: tekton.dev/v1) |  | Schemaless: \{\} <br /> |
 | `provenance` _[Provenance](#provenance)_ | Provenance contains some key authenticated metadata about how a software artifact was built (what sources, what inputs/outputs, etc.). |  | Optional: \{\} <br /> |
 | `spanContext` _object (keys:string, values:string)_ | SpanContext contains tracing span context fields |  |  |
+| `resolvedTaskNamespace` _string_ | ResolvedTaskNamespace is the namespace of the resolved Task, used for<br />cross-namespace StepAction resolution. Set by the controller, not user-modifiable. |  | Optional: \{\} <br /> |
 
 
 
