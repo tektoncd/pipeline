@@ -23,6 +23,7 @@ import (
 
 	"github.com/tektoncd/pipeline/internal/artifactref"
 	"github.com/tektoncd/pipeline/pkg/apis/config"
+	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	"github.com/tektoncd/pipeline/pkg/apis/validate"
 	"github.com/tektoncd/pipeline/pkg/internal/resultref"
 	"github.com/tektoncd/pipeline/pkg/reconciler/pipeline/dag"
@@ -63,7 +64,18 @@ func (p *Pipeline) Validate(ctx context.Context) *apis.FieldError {
 	// we do not support propagated parameters and workspaces.
 	// Validate that all params and workspaces it uses are declared.
 	errs = errs.Also(p.Spec.validatePipelineParameterUsage(ctx).ViaField("spec"))
-	return errs.Also(p.Spec.validatePipelineWorkspacesUsage().ViaField("spec"))
+	errs = errs.Also(p.Spec.validatePipelineWorkspacesUsage().ViaField("spec"))
+	if errs != nil {
+		return errs
+	}
+	if _, hasOutcome := p.Annotations[pipelineOutcomeAnnotationKey]; hasOutcome {
+		converted := &v1.Pipeline{}
+		if err := p.ConvertTo(ctx, converted); err != nil {
+			return apis.ErrGeneric(err.Error(), "metadata.annotations")
+		}
+		return converted.Validate(ctx)
+	}
+	return nil
 }
 
 // Validate checks that taskNames in the Pipeline are valid and that the graph
