@@ -25,6 +25,7 @@ import (
 	apisconfig "github.com/tektoncd/pipeline/pkg/apis/config"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline"
 	pod "github.com/tektoncd/pipeline/pkg/apis/pipeline/pod"
+	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -630,7 +631,7 @@ type PipelineTaskRunSpec struct {
 	Metadata *PipelineTaskMetadata `json:"metadata,omitempty"`
 
 	// Compute resources to use for this TaskRun
-	ComputeResources *corev1.ResourceRequirements `json:"computeResources,omitempty"`
+	ComputeResources *v1.TaskRunComputeResources `json:"computeResources,omitempty"`
 
 	// Duration after which the TaskRun times out.
 	// Refer Go's ParseDuration documentation for expected format: https://golang.org/pkg/time/#ParseDuration

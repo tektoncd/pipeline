@@ -166,6 +166,10 @@ data:
     # Example values: "100ms", "500ms", "1s"
     default-sidecar-log-polling-interval: "100ms"
 
+    # default-task-run-compute-resources-at-pod-level sets TaskRun computeResources on the Pod
+    # (Pod.spec.resources) instead of dividing them across the Steps, when computeResources.podLevel is unset.
+    # default-task-run-compute-resources-at-pod-level: "false"
+
     # default-step-ref-concurrency-limit specifies the concurrency limit for resolving step references.
     # This setting controls the maximum number of concurrent goroutines used to resolve
     # step references (`step.ref` fields) simultaneously. This limit acts as a throttle

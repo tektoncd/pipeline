@@ -24,3 +24,4 @@ data:
   default-resolver-type: "git"
   default-imagepullbackoff-timeout: "5s"
   default-step-ref-concurrency-limit: "5"
+  default-task-run-compute-resources-at-pod-level: "true"

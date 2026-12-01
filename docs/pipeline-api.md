@@ -879,7 +879,7 @@ _Appears in:_
 | `stepSpecs` _[TaskRunStepSpec](#taskrunstepspec) array_ |  |  |  |
 | `sidecarSpecs` _[TaskRunSidecarSpec](#taskrunsidecarspec) array_ |  |  |  |
 | `metadata` _[PipelineTaskMetadata](#pipelinetaskmetadata)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
-| `computeResources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#resourcerequirements-v1-core)_ | Compute resources to use for this TaskRun |  |  |
+| `computeResources` _[TaskRunComputeResources](#taskruncomputeresources)_ | Compute resources to use for this TaskRun |  |  |
 | `timeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#duration-v1-meta)_ | Duration after which the TaskRun times out. Overrides the timeout specified<br />on the Task's spec if specified. Takes lower precedence to PipelineRun's<br />`spec.timeouts.tasks`<br />Refer Go's ParseDuration documentation for expected format: https://golang.org/pkg/time/#ParseDuration |  | Optional: \{\} <br /> |
 
 
@@ -1437,6 +1437,26 @@ used to run the steps in a Task.
 | `status` _[TaskRunStatus](#taskrunstatus)_ |  |  | Optional: \{\} <br /> |
 
 
+#### TaskRunComputeResources
+
+
+
+TaskRunComputeResources are the compute resources of a TaskRun.
+
+
+
+_Appears in:_
+- [PipelineTaskRunSpec](#pipelinetaskrunspec)
+- [PipelineTaskRunSpec](#pipelinetaskrunspec)
+- [TaskRunSpec](#taskrunspec)
+- [TaskRunSpec](#taskrunspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `claims` _[ResourceClaim](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#resourceclaim-v1-core) array_ | Claims lists the names of resources, defined in spec.resourceClaims,<br />that are used by this container.<br />This field depends on the<br />DynamicResourceAllocation feature gate.<br />This field is immutable. It can only be set for containers. |  | Optional: \{\} <br /> |
+| `podLevel` _boolean_ | PodLevel sets the resources on the Pod (Pod.spec.resources) instead of<br />dividing the requests across the Steps. Steps run sequentially, so the<br />running Step can use the whole budget. Requires the Kubernetes<br />PodLevelResources feature. Defaults to the value of<br />"default-task-run-compute-resources-at-pod-level" in config-defaults. |  | Optional: \{\} <br /> |
+
+
 #### TaskRunDebug
 
 
@@ -1520,7 +1540,7 @@ _Appears in:_
 | `workspaces` _[WorkspaceBinding](#workspacebinding) array_ | Workspaces is a list of WorkspaceBindings from volumes to workspaces. |  | Optional: \{\} <br /> |
 | `stepSpecs` _[TaskRunStepSpec](#taskrunstepspec) array_ | Specs to apply to Steps in this TaskRun.<br />If a field is specified in both a Step and a StepSpec,<br />the value from the StepSpec will be used.<br />This field is only supported when the alpha feature gate is enabled. |  | Optional: \{\} <br /> |
 | `sidecarSpecs` _[TaskRunSidecarSpec](#taskrunsidecarspec) array_ | Specs to apply to Sidecars in this TaskRun.<br />If a field is specified in both a Sidecar and a SidecarSpec,<br />the value from the SidecarSpec will be used.<br />This field is only supported when the alpha feature gate is enabled. |  | Optional: \{\} <br /> |
-| `computeResources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#resourcerequirements-v1-core)_ | Compute resources to use for this TaskRun |  |  |
+| `computeResources` _[TaskRunComputeResources](#taskruncomputeresources)_ | Compute resources to use for this TaskRun |  |  |
 | `managedBy` _string_ | ManagedBy indicates which controller is responsible for reconciling<br />this resource. If unset or set to "tekton.dev/pipeline", the default<br />Tekton controller will manage this resource.<br />This field is immutable. |  | Optional: \{\} <br /> |
 
 
@@ -3231,7 +3251,7 @@ _Appears in:_
 | `stepOverrides` _[TaskRunStepOverride](#taskrunstepoverride) array_ |  |  |  |
 | `sidecarOverrides` _[TaskRunSidecarOverride](#taskrunsidecaroverride) array_ |  |  |  |
 | `metadata` _[PipelineTaskMetadata](#pipelinetaskmetadata)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
-| `computeResources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#resourcerequirements-v1-core)_ | Compute resources to use for this TaskRun |  |  |
+| `computeResources` _[TaskRunComputeResources](#taskruncomputeresources)_ | Compute resources to use for this TaskRun |  |  |
 | `timeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#duration-v1-meta)_ | Duration after which the TaskRun times out.<br />Refer Go's ParseDuration documentation for expected format: https://golang.org/pkg/time/#ParseDuration |  | Optional: \{\} <br /> |
 
 
@@ -4006,7 +4026,7 @@ _Appears in:_
 | `workspaces` _[WorkspaceBinding](#workspacebinding) array_ | Workspaces is a list of WorkspaceBindings from volumes to workspaces. |  | Optional: \{\} <br /> |
 | `stepOverrides` _[TaskRunStepOverride](#taskrunstepoverride) array_ | Overrides to apply to Steps in this TaskRun.<br />If a field is specified in both a Step and a StepOverride,<br />the value from the StepOverride will be used.<br />This field is only supported when the alpha feature gate is enabled. |  | Optional: \{\} <br /> |
 | `sidecarOverrides` _[TaskRunSidecarOverride](#taskrunsidecaroverride) array_ | Overrides to apply to Sidecars in this TaskRun.<br />If a field is specified in both a Sidecar and a SidecarOverride,<br />the value from the SidecarOverride will be used.<br />This field is only supported when the alpha feature gate is enabled. |  | Optional: \{\} <br /> |
-| `computeResources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#resourcerequirements-v1-core)_ | Compute resources to use for this TaskRun |  |  |
+| `computeResources` _[TaskRunComputeResources](#taskruncomputeresources)_ | Compute resources to use for this TaskRun |  |  |
 | `managedBy` _string_ | ManagedBy indicates which controller is responsible for reconciling<br />this resource. If unset or set to "tekton.dev/pipeline", the default<br />Tekton controller will manage this resource.<br />This field is immutable. |  | Optional: \{\} <br /> |
 
 

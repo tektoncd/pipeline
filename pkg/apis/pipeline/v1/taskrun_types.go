@@ -84,7 +84,7 @@ type TaskRunSpec struct {
 	// +listType=atomic
 	SidecarSpecs []TaskRunSidecarSpec `json:"sidecarSpecs,omitempty"`
 	// Compute resources to use for this TaskRun
-	ComputeResources *corev1.ResourceRequirements `json:"computeResources,omitempty"`
+	ComputeResources *TaskRunComputeResources `json:"computeResources,omitempty"`
 	// ManagedBy indicates which controller is responsible for reconciling
 	// this resource. If unset or set to "tekton.dev/pipeline", the default
 	// Tekton controller will manage this resource.
@@ -120,6 +120,18 @@ const (
 	// EnabledOnFailureBreakpoint is the value for TaskRunDebug.Breakpoints.OnFailure that means the breakpoint onFailure is enabled
 	EnabledOnFailureBreakpoint = "enabled"
 )
+
+// TaskRunComputeResources are the compute resources of a TaskRun.
+type TaskRunComputeResources struct {
+	corev1.ResourceRequirements `json:",inline"`
+	// PodLevel sets the resources on the Pod (Pod.spec.resources) instead of
+	// dividing the requests across the Steps. Steps run sequentially, so the
+	// running Step can use the whole budget. Requires the Kubernetes
+	// PodLevelResources feature. Defaults to the value of
+	// "default-task-run-compute-resources-at-pod-level" in config-defaults.
+	// +optional
+	PodLevel *bool `json:"podLevel,omitempty"`
+}
 
 // TaskRunDebug defines the breakpoint config for a particular TaskRun
 type TaskRunDebug struct {

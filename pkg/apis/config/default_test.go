@@ -49,6 +49,8 @@ func TestNewDefaultsFromConfigMap(t *testing.T) {
 				DefaultMaximumResolutionTimeout:    1 * time.Minute,
 				DefaultSidecarLogPollingInterval:   100 * time.Millisecond,
 				DefaultStepRefConcurrencyLimit:     5,
+
+				DefaultTaskRunComputeResourcesAtPodLevel: true,
 			},
 			fileName: config.GetDefaultsConfigName(),
 		},

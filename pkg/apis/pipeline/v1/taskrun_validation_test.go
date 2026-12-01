@@ -567,23 +567,6 @@ func TestTaskRunSpec_Invalidate(t *testing.T) {
 		wc:      EnableForbiddenEnv,
 		wantErr: apis.ErrInvalidValue("PodTemplate cannot update a forbidden env: TEST_ENV", "PodTemplate.Env"),
 	}, {
-		name: "PodTemplate with pod-level request greater than limit",
-		spec: v1.TaskRunSpec{
-			TaskSpec: &v1.TaskSpec{
-				Steps: []v1.Step{{
-					Name:  "mystep",
-					Image: "myimage",
-				}},
-			},
-			PodTemplate: &pod.Template{
-				Resources: &corev1.ResourceRequirements{
-					Requests: corev1.ResourceList{corev1.ResourceCPU: corev1resources.MustParse("2")},
-					Limits:   corev1.ResourceList{corev1.ResourceCPU: corev1resources.MustParse("1")},
-				},
-			},
-		},
-		wantErr: apis.ErrInvalidValue("2", "podTemplate.resources.requests[cpu]", "must be less than or equal to cpu limit of 1"),
-	}, {
 		name: "invalid taskref and taskspec together",
 		spec: v1.TaskRunSpec{
 			TaskRef: &v1.TaskRef{
@@ -883,11 +866,11 @@ func TestTaskRunSpec_Invalidate(t *testing.T) {
 					},
 				},
 			}},
-			ComputeResources: &corev1.ResourceRequirements{
+			ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceMemory: corev1resources.MustParse("2Gi"),
 				},
-			},
+			}},
 		},
 		wantErr: apis.ErrMultipleOneOf(
 			"stepSpecs.resources",
@@ -900,11 +883,11 @@ func TestTaskRunSpec_Invalidate(t *testing.T) {
 			TaskRef: &v1.TaskRef{
 				Name: "foo",
 			},
-			ComputeResources: &corev1.ResourceRequirements{
+			ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceMemory: corev1resources.MustParse("2Gi"),
 				},
-			},
+			}},
 		},
 		wc:      cfgtesting.EnableStableAPIFields,
 		wantErr: apis.ErrGeneric("computeResources requires \"enable-api-fields\" feature gate to be \"alpha\" or \"beta\" but it is \"stable\""),
@@ -992,22 +975,22 @@ func TestTaskRunSpec_Validate(t *testing.T) {
 		name: "valid task-level (spec.resources) resource requirements",
 		spec: v1.TaskRunSpec{
 			TaskRef: &v1.TaskRef{Name: "task"},
-			ComputeResources: &corev1.ResourceRequirements{
+			ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceMemory: corev1resources.MustParse("2Gi"),
 				},
-			},
+			}},
 		},
 		wc: cfgtesting.EnableBetaAPIFields,
 	}, {
 		name: "valid sidecar and task-level (spec.resources) resource requirements",
 		spec: v1.TaskRunSpec{
 			TaskRef: &v1.TaskRef{Name: "task"},
-			ComputeResources: &corev1.ResourceRequirements{
+			ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceMemory: corev1resources.MustParse("2Gi"),
 				},
-			},
+			}},
 			SidecarSpecs: []v1.TaskRunSidecarSpec{{
 				Name: "sidecar",
 				ComputeResources: corev1.ResourceRequirements{
@@ -1018,6 +1001,21 @@ func TestTaskRunSpec_Validate(t *testing.T) {
 			}},
 		},
 		wc: cfgtesting.EnableAlphaAPIFields,
+	}, {
+		name: "stepSpecs.resources with pod-level computeResources",
+		spec: v1.TaskRunSpec{
+			TaskRef: &v1.TaskRef{Name: "task"},
+			StepSpecs: []v1.TaskRunStepSpec{{
+				Name: "stepSpec",
+				ComputeResources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceMemory: corev1resources.MustParse("1Gi")},
+				},
+			}},
+			ComputeResources: &v1.TaskRunComputeResources{PodLevel: &[]bool{true}[0], ResourceRequirements: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceMemory: corev1resources.MustParse("2Gi")},
+			}},
+		},
+		wc: cfgtesting.EnableBetaAPIFields,
 	}}
 
 	for _, ts := range tests {

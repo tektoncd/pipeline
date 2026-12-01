@@ -77,6 +77,7 @@ const (
 	defaultMaximumResolutionTimeout         = "default-maximum-resolution-timeout"
 	defaultSidecarLogPollingIntervalKey     = "default-sidecar-log-polling-interval"
 	DefaultStepRefConcurrencyLimitKey       = "default-step-ref-concurrency-limit"
+	defaultPodLevelComputeResourcesKey      = "default-task-run-compute-resources-at-pod-level"
 )
 
 // DefaultConfig holds all the default configurations for the config.
@@ -104,6 +105,8 @@ type Defaults struct {
 	// It is used to control the responsiveness and resource usage of the sidecar in both production and test environments.
 	DefaultSidecarLogPollingInterval time.Duration
 	DefaultStepRefConcurrencyLimit   int
+	// DefaultTaskRunComputeResourcesAtPodLevel is used when TaskRun computeResources.podLevel is unset.
+	DefaultTaskRunComputeResourcesAtPodLevel bool
 }
 
 // GetDefaultsConfigName returns the name of the configmap containing all
@@ -139,6 +142,7 @@ func (cfg *Defaults) Equals(other *Defaults) bool {
 		other.DefaultMaximumResolutionTimeout == cfg.DefaultMaximumResolutionTimeout &&
 		other.DefaultSidecarLogPollingInterval == cfg.DefaultSidecarLogPollingInterval &&
 		other.DefaultStepRefConcurrencyLimit == cfg.DefaultStepRefConcurrencyLimit &&
+		other.DefaultTaskRunComputeResourcesAtPodLevel == cfg.DefaultTaskRunComputeResourcesAtPodLevel &&
 		reflect.DeepEqual(other.DefaultForbiddenEnv, cfg.DefaultForbiddenEnv)
 }
 
@@ -264,6 +268,14 @@ func NewDefaultsFromMap(cfgMap map[string]string) (*Defaults, error) {
 			return nil, fmt.Errorf("failed parsing default config %q", DefaultStepRefConcurrencyLimitKey)
 		}
 		tc.DefaultStepRefConcurrencyLimit = int(stepRefConcurrencyLimit)
+	}
+
+	if podLevel, ok := cfgMap[defaultPodLevelComputeResourcesKey]; ok {
+		b, err := strconv.ParseBool(podLevel)
+		if err != nil {
+			return nil, fmt.Errorf("failed parsing default config %q: %w", defaultPodLevelComputeResourcesKey, err)
+		}
+		tc.DefaultTaskRunComputeResourcesAtPodLevel = b
 	}
 
 	return &tc, nil

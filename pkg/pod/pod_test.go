@@ -1458,73 +1458,6 @@ _EOF_
 			},
 		},
 		{
-			desc: "using pod-level resources",
-			ts: v1.TaskSpec{
-				Steps: []v1.Step{
-					{
-						Name:    "use-pod-level-resources",
-						Image:   "image",
-						Command: []string{"cmd"}, // avoid entrypoint lookup.
-					},
-				},
-			},
-			trs: v1.TaskRunSpec{
-				PodTemplate: &pod.Template{
-					Resources: &corev1.ResourceRequirements{
-						Requests: corev1.ResourceList{
-							corev1.ResourceCPU:    resource.MustParse("2"),
-							corev1.ResourceMemory: resource.MustParse("4Gi"),
-						},
-						Limits: corev1.ResourceList{
-							corev1.ResourceMemory: resource.MustParse("8Gi"),
-						},
-					},
-				},
-			},
-			want: &corev1.PodSpec{
-				RestartPolicy:  corev1.RestartPolicyNever,
-				InitContainers: []corev1.Container{entrypointInitContainer(images.EntrypointImage, []v1.Step{{Name: "use-pod-level-resources"}}, SecurityContextConfig{SetSecurityContext: true, SetReadOnlyRootFilesystem: false}, false /* windows */)},
-				Resources: &corev1.ResourceRequirements{
-					Requests: corev1.ResourceList{
-						corev1.ResourceCPU:    resource.MustParse("2"),
-						corev1.ResourceMemory: resource.MustParse("4Gi"),
-					},
-					Limits: corev1.ResourceList{
-						corev1.ResourceMemory: resource.MustParse("8Gi"),
-					},
-				},
-				Volumes: append(implicitVolumes, binVolume, runVolume(0), downwardVolume, corev1.Volume{
-					Name:         "tekton-creds-init-home-0",
-					VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}},
-				}),
-				Containers: []corev1.Container{{
-					Name:    "step-use-pod-level-resources",
-					Image:   "image",
-					Command: []string{"/tekton/bin/entrypoint"},
-					Args: []string{
-						"-wait_file",
-						"/tekton/downward/ready",
-						"-wait_file_content",
-						"-post_file",
-						"/tekton/run/0/out",
-						"-termination_path",
-						"/tekton/termination",
-						"-step_metadata_dir",
-						"/tekton/run/0/status",
-						"-entrypoint",
-						"cmd",
-						"--",
-					},
-					VolumeMounts: append([]corev1.VolumeMount{binROMount, runMount(0, false), downwardMount, {
-						Name:      "tekton-creds-init-home-0",
-						MountPath: "/tekton/creds",
-					}}, implicitVolumeMounts...),
-					TerminationMessagePath: "/tekton/termination",
-				}},
-				ActiveDeadlineSeconds: &defaultActiveDeadlineSeconds,
-			},
-		},
-		{
 			desc: "step-with-timeout",
 			ts: v1.TaskSpec{
 				Steps: []v1.Step{{
@@ -2998,7 +2931,9 @@ func TestPodBuild_TaskLevelResourceRequirements(t *testing.T) {
 		desc                     string
 		ts                       v1.TaskSpec
 		trs                      v1.TaskRunSpec
+		defaults                 map[string]string
 		expectedComputeResources []ExpectedComputeResources
+		wantPodResources         *corev1.ResourceRequirements
 	}{{
 		desc: "overwrite stepTemplate resources requirements",
 		ts: v1.TaskSpec{
@@ -3021,12 +2956,12 @@ func TestPodBuild_TaskLevelResourceRequirements(t *testing.T) {
 			},
 		},
 		trs: v1.TaskRunSpec{
-			ComputeResources: &corev1.ResourceRequirements{
+			ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceCPU:    resource.MustParse("2"),
 					corev1.ResourceMemory: resource.MustParse("2Gi"),
 				},
-			},
+			}},
 		},
 		expectedComputeResources: []ExpectedComputeResources{{
 			name: "step-1st-step",
@@ -3071,12 +3006,12 @@ func TestPodBuild_TaskLevelResourceRequirements(t *testing.T) {
 			}},
 		},
 		trs: v1.TaskRunSpec{
-			ComputeResources: &corev1.ResourceRequirements{
+			ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceCPU:    resource.MustParse("2"),
 					corev1.ResourceMemory: resource.MustParse("2Gi"),
 				},
-			},
+			}},
 		},
 		expectedComputeResources: []ExpectedComputeResources{{
 			name: "step-1st-step",
@@ -3116,12 +3051,12 @@ func TestPodBuild_TaskLevelResourceRequirements(t *testing.T) {
 			}},
 		},
 		trs: v1.TaskRunSpec{
-			ComputeResources: &corev1.ResourceRequirements{
+			ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceCPU:    resource.MustParse("2"),
 					corev1.ResourceMemory: resource.MustParse("2Gi"),
 				},
-			},
+			}},
 		},
 		expectedComputeResources: []ExpectedComputeResources{{
 			name: "step-1st-step",
@@ -3142,6 +3077,34 @@ func TestPodBuild_TaskLevelResourceRequirements(t *testing.T) {
 				},
 			},
 		}},
+	}, {
+		desc: "pod-level resources from config default",
+		ts:   v1.TaskSpec{Steps: []v1.Step{{Name: "1st-step", Image: "image", Command: []string{"cmd"}}}},
+		trs: v1.TaskRunSpec{
+			ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
+			}},
+		},
+		defaults:                 map[string]string{"default-task-run-compute-resources-at-pod-level": "true"},
+		expectedComputeResources: []ExpectedComputeResources{{name: "step-1st-step"}},
+		wantPodResources: &corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
+		},
+	}, {
+		desc: "podLevel false overrides config default",
+		ts:   v1.TaskSpec{Steps: []v1.Step{{Name: "1st-step", Image: "image", Command: []string{"cmd"}}}},
+		trs: v1.TaskRunSpec{
+			ComputeResources: &v1.TaskRunComputeResources{PodLevel: &[]bool{false}[0], ResourceRequirements: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
+			}},
+		},
+		defaults: map[string]string{"default-task-run-compute-resources-at-pod-level": "true"},
+		expectedComputeResources: []ExpectedComputeResources{{
+			name: "step-1st-step",
+			ResourceRequirements: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
+			},
+		}},
 	}}
 
 	for _, tc := range testcases {
@@ -3155,6 +3118,10 @@ func TestPodBuild_TaskLevelResourceRequirements(t *testing.T) {
 					Data:       enableAlphaAPI,
 				},
 			)
+			store.OnConfigChanged(&corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: config.GetDefaultsConfigName(), Namespace: system.Namespace()},
+				Data:       tc.defaults,
+			})
 
 			kubeclient := fakek8s.NewSimpleClientset(
 				&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"}},
@@ -3178,6 +3145,9 @@ func TestPodBuild_TaskLevelResourceRequirements(t *testing.T) {
 
 			if err := verifyTaskLevelComputeResources(tc.expectedComputeResources, gotPod.Spec.Containers); err != nil {
 				t.Errorf("verifyTaskLevelComputeResources: %v", err)
+			}
+			if d := cmp.Diff(tc.wantPodResources, gotPod.Spec.Resources, resourceQuantityCmp); d != "" {
+				t.Errorf("Pod resources %s", diff.PrintWantGot(d))
 			}
 		})
 	}
