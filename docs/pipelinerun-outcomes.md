@@ -17,7 +17,7 @@ outcome selector keeps its existing behavior.
 ## Try the example
 
 Install a controller and webhook built from this branch, enable the flag, and
-create the [example PipelineRun](../examples/v1/pipelineruns/pipelinerun-outcome-neutral.yaml).
+create the [example PipelineRun](../examples/v1/pipelineruns/alpha/pipelinerun-outcome-neutral.yaml).
 Both tasks exit successfully, and the reporting `finally` task emits a neutral
 report. The expected terminal status includes:
 
