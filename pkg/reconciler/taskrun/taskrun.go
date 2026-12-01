@@ -1185,6 +1185,13 @@ func (c *Reconciler) syncMetadata(ctx context.Context, tr *v1.TaskRun) (err erro
 	return err
 }
 
+// Bounds for retrying a transiently-missing ServiceAccount at pod creation,
+// measured from the TaskRun's StartTime.
+const (
+	serviceAccountNotFoundRequeueWindow   = 90 * time.Second
+	serviceAccountNotFoundRequeueInterval = 2 * time.Second
+)
+
 func (c *Reconciler) handlePodCreationError(tr *v1.TaskRun, err error) error {
 	switch {
 	case isResourceQuotaConflictError(err):
@@ -1203,6 +1210,14 @@ func (c *Reconciler) handlePodCreationError(tr *v1.TaskRun, err error) error {
 		tr.Status.MarkResourceOngoing(podconvert.ReasonPodPending, "tried to create pod, but it already exists")
 	case isPodAdmissionFailed(err):
 		tr.Status.MarkResourceFailed(podconvert.ReasonPodAdmissionFailed, err)
+	case isServiceAccountNotFoundError(err) &&
+		tr.Status.StartTime != nil &&
+		c.Clock.Since(tr.Status.StartTime.Time) < serviceAccountNotFoundRequeueWindow:
+		// ServiceAccount likely missing only transiently; requeue within a
+		// bounded window instead of failing permanently (past the window this
+		// falls through to default).
+		tr.Status.MarkResourceOngoing(podconvert.ReasonPodPending, "tried to create pod, but the service account does not exist yet")
+		return controller.NewRequeueAfter(serviceAccountNotFoundRequeueInterval)
 	default:
 		// The pod creation failed with unknown reason. The most likely
 		// reason is that something is wrong with the spec of the Task, that we could
@@ -1658,6 +1673,20 @@ func isResourceQuotaConflictError(err error) bool {
 		return false
 	}
 	return k8ErrStatus.Details != nil && k8ErrStatus.Details.Kind == "resourcequotas"
+}
+
+// isServiceAccountNotFoundError reports whether err is a NotFound for a
+// serviceaccount (scoped so it does not match secret/namespace NotFound).
+func isServiceAccountNotFoundError(err error) bool {
+	var k8Err k8serrors.APIStatus
+	if !errors.As(err, &k8Err) {
+		return false
+	}
+	k8ErrStatus := k8Err.Status()
+	if k8ErrStatus.Reason != metav1.StatusReasonNotFound {
+		return false
+	}
+	return k8ErrStatus.Details != nil && k8ErrStatus.Details.Kind == "serviceaccounts"
 }
 
 const (
