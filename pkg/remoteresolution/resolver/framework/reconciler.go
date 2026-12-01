@@ -20,9 +20,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"time"
 
 	pipelineapi "github.com/tektoncd/pipeline/pkg/apis/pipeline"
 	pipelinev1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
@@ -30,7 +28,6 @@ import (
 	"github.com/tektoncd/pipeline/pkg/apis/resolution/v1beta1"
 	rrclient "github.com/tektoncd/pipeline/pkg/client/resolution/clientset/versioned"
 	rrv1beta1 "github.com/tektoncd/pipeline/pkg/client/resolution/listers/resolution/v1beta1"
-	rrcache "github.com/tektoncd/pipeline/pkg/remoteresolution/resolver/framework/cache"
 	resolutioncommon "github.com/tektoncd/pipeline/pkg/resolution/common"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -41,14 +38,6 @@ import (
 	"knative.dev/pkg/logging"
 	"knative.dev/pkg/reconciler"
 )
-
-// defaultMaximumResolutionDuration is the maximum amount of time
-// resolution may take.
-
-// defaultMaximumResolutionDuration is the max time that a call to
-// Resolve() may take. It can be overridden by a resolver implementing
-// the framework.TimedResolution interface.
-const defaultMaximumResolutionDuration = time.Minute
 
 // statusDataPatch is the json structure that will be PATCHed into
 // a ResolutionRequest with its data and annotations once successfully
@@ -136,91 +125,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, key string) error {
 	return r.resolve(ctx, key, rr)
 }
 
-// resolveResult carries the single terminal outcome of a resolver worker
-// goroutine: either err is set or resource is set, never both.
-type resolveResult struct {
-	resource ResolvedResource
-	err      error
-}
-
 func (r *Reconciler) resolve(ctx context.Context, key string, rr *v1beta1.ResolutionRequest) error {
-	resultChan := make(chan resolveResult, 1)
-
-	paramsMap := make(map[string]string)
-	for _, p := range rr.Spec.Params {
-		paramsMap[p.Name] = p.Value.StringVal
+	timeout, err := prepareResolution(ctx, r.resolver, key, &rr.Spec)
+	if err != nil {
+		return err
 	}
 
-	// Centralized cache parameter validation for all resolvers
-	if cacheMode, exists := paramsMap[rrcache.CacheParam]; exists && cacheMode != "" {
-		if err := rrcache.Validate(cacheMode); err != nil {
-			return &resolutioncommon.InvalidRequestError{
-				ResolutionRequestKey: key,
-				Message:              err.Error(),
-			}
-		}
+	resource, err := executeResolution(ctx, r.resolver, key, &rr.Spec, timeout)
+	if err != nil {
+		return r.OnError(ctx, rr, err)
 	}
-
-	timeoutDuration := defaultMaximumResolutionDuration
-	if timed, ok := r.resolver.(TimedResolution); ok {
-		var err error
-		timeoutDuration, err = timed.GetResolutionTimeout(ctx, defaultMaximumResolutionDuration, paramsMap)
-		if err != nil {
-			return err
-		}
-	}
-
-	// A new context is created for resolution so that timeouts can
-	// be enforced without affecting other uses of ctx (e.g. sending
-	// Updates to ResolutionRequest objects).
-	resolutionCtx, cancelFn := context.WithTimeout(ctx, timeoutDuration)
-	defer cancelFn()
-
-	go func() {
-		resultChan <- r.asyncResolve(resolutionCtx, key, &rr.Spec)
-	}()
-
-	select {
-	case res := <-resultChan:
-		if res.err != nil {
-			return r.OnError(ctx, rr, res.err)
-		}
-		return r.writeResolvedData(ctx, rr, res.resource)
-	case <-resolutionCtx.Done():
-		if err := resolutionCtx.Err(); err != nil {
-			return r.OnError(ctx, rr, err)
-		}
-	}
-
-	return errors.New("unknown error")
-}
-
-// asyncResolve validates and resolves off the reconcile path and returns
-// exactly one result so the worker goroutine cannot send twice.
-func (r *Reconciler) asyncResolve(ctx context.Context, key string, spec *v1beta1.ResolutionRequestSpec) resolveResult {
-	validationError := r.resolver.Validate(ctx, spec)
-	if validationError != nil {
-		return resolveResult{err: &resolutioncommon.InvalidRequestError{
-			ResolutionRequestKey: key,
-			Message:              validationError.Error(),
-		}}
-	}
-	resource, resolveErr := r.resolver.Resolve(ctx, spec)
-	if resolveErr != nil {
-		return resolveResult{err: &resolutioncommon.GetResourceError{
-			ResolverName: r.resolver.GetName(ctx),
-			Key:          key,
-			Original:     resolveErr,
-		}}
-	}
-	if err := ValidateResolvedResource(resource); err != nil {
-		return resolveResult{err: &resolutioncommon.GetResourceError{
-			ResolverName: r.resolver.GetName(ctx),
-			Key:          key,
-			Original:     fmt.Errorf("resolved resource validation error: %w", err),
-		}}
-	}
-	return resolveResult{resource: resource}
+	return r.writeResolvedData(ctx, rr, resource)
 }
 
 // OnError is used to handle any situation where a ResolutionRequest has
