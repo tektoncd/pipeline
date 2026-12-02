@@ -165,7 +165,7 @@ func currentPodDiagnostic(pod *corev1.Pod) (string, bool) {
 		return pod.Status.Message, true
 	}
 	for _, condition := range pod.Status.Conditions {
-		if condition.Status != corev1.ConditionTrue && !isStockReadinessCondition(condition) && (condition.Message != "" || usefulReason(condition.Reason)) {
+		if condition.Status != corev1.ConditionTrue && !isNeutralInitializationCondition(condition) && !isStockReadinessCondition(condition) && (condition.Message != "" || usefulReason(condition.Reason)) {
 			if condition.Reason != "" {
 				return fmt.Sprintf("pod status %q:%q; reason: %q; message: %q", condition.Type, condition.Status, condition.Reason, condition.Message), true
 			}
@@ -194,6 +194,24 @@ func containerDiagnostic(kind string, status corev1.ContainerStatus) (string, bo
 func isStockReadinessCondition(condition corev1.PodCondition) bool {
 	return condition.Status == corev1.ConditionFalse && condition.Reason == containersNotReadyReason &&
 		(condition.Type == corev1.PodReady || condition.Type == corev1.ContainersReady)
+}
+
+// isNeutralInitializationCondition excludes normal initialization progress from
+// Pending diagnostics while retaining custom reasons and messages.
+func isNeutralInitializationCondition(condition corev1.PodCondition) bool {
+	if condition.Status != corev1.ConditionFalse {
+		return false
+	}
+	if condition.Type == corev1.PodReadyToStartContainers {
+		return condition.Reason == "" && condition.Message == ""
+	}
+	if condition.Type == corev1.PodInitialized {
+		return (condition.Reason == "" && condition.Message == "") ||
+			(condition.Reason == "ContainersNotInitialized" &&
+				strings.HasPrefix(condition.Message, "containers with incomplete status: [") &&
+				strings.HasSuffix(condition.Message, "]"))
+	}
+	return false
 }
 
 func usefulState(reason, message string) bool {
