@@ -1,0 +1,53 @@
+# This example demonstrates that PVC workspaces continue to work with the
+# artifacts feature enabled.
+#
+# The producer and consumer tasks share a workspace backed by a
+# volumeClaimTemplate — data passes through the volume, not through artifacts.
+# No artifacts are declared and no artifact storage is configured, so the run
+# records nothing in status.artifacts. The example runs in the alpha
+# feature-gate cell, where enable-artifacts is on.
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: workspace-with-artifacts-enabled-
+spec:
+  workspaces:
+    - name: shared
+      volumeClaimTemplate:
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 100Mi
+  pipelineSpec:
+    workspaces:
+      - name: shared
+    tasks:
+      - name: produce
+        taskSpec:
+          workspaces:
+            - name: shared
+          steps:
+            - name: write
+              image: mirror.gcr.io/bash
+              script: |
+                #!/usr/bin/env bash
+                echo "hello through a workspace" > $(workspaces.shared.path)/message.txt
+        workspaces:
+          - name: shared
+            workspace: shared
+      - name: consume
+        runAfter: [produce]
+        taskSpec:
+          workspaces:
+            - name: shared
+          steps:
+            - name: read
+              image: mirror.gcr.io/bash
+              script: |
+                #!/usr/bin/env bash
+                set -e
+                cat $(workspaces.shared.path)/message.txt
+        workspaces:
+          - name: shared
+            workspace: shared
