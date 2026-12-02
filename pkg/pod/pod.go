@@ -212,12 +212,8 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 	}
 	var podResources *corev1.ResourceRequirements
 	if cr := taskRun.Spec.ComputeResources; cr != nil {
-		podLevel := config.FromContextOrDefaults(ctx).Defaults.DefaultTaskRunComputeResourcesAtPodLevel
-		if cr.PodLevel != nil {
-			podLevel = *cr.PodLevel
-		}
-		if podLevel {
-			podResources = cr.ResourceRequirements.DeepCopy()
+		if cr.PodLevel {
+			podResources = &corev1.ResourceRequirements{Requests: cr.Requests.DeepCopy(), Limits: cr.Limits.DeepCopy()}
 		} else {
 			tasklevel.ApplyTaskLevelComputeResources(steps, &cr.ResourceRequirements)
 		}

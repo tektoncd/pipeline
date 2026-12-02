@@ -324,8 +324,6 @@ The example below customizes the following:
 more information, see [`Matrix`](matrix.md).
 - the default resolver type to `git`.
 - the default polling interval for the sidecar log results container via `default-sidecar-log-polling-interval`.
-- whether `TaskRun` `computeResources` are applied at pod level via `default-task-run-compute-resources-at-pod-level`.
-  For more information, see [Pod-level Compute Resources](./compute-resources.md#pod-level-compute-resources).
 
 ```yaml
 apiVersion: v1

@@ -1454,7 +1454,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `claims` _[ResourceClaim](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#resourceclaim-v1-core) array_ | Claims lists the names of resources, defined in spec.resourceClaims,<br />that are used by this container.<br />This field depends on the<br />DynamicResourceAllocation feature gate.<br />This field is immutable. It can only be set for containers. |  | Optional: \{\} <br /> |
-| `podLevel` _boolean_ | PodLevel sets the resources on the Pod (Pod.spec.resources) instead of<br />dividing the requests across the Steps. Steps run sequentially, so the<br />running Step can use the whole budget. Requires the Kubernetes<br />PodLevelResources feature. Defaults to the value of<br />"default-task-run-compute-resources-at-pod-level" in config-defaults. |  | Optional: \{\} <br /> |
+| `podLevel` _boolean_ | PodLevel sets the resources on the Pod (Pod.spec.resources) instead of<br />dividing the requests across the Steps. Steps run sequentially, so the<br />running Step can use the whole budget. Requires the Kubernetes<br />PodLevelResources feature. |  | Optional: \{\} <br /> |
 
 
 #### TaskRunDebug

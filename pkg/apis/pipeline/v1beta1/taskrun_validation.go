@@ -342,7 +342,7 @@ func validateStepOverrides(overrides []TaskRunStepOverride) (errs *apis.FieldErr
 // validateTaskRunComputeResources ensures that compute resources are not configured at both the step level and the task level
 func validateTaskRunComputeResources(computeResources *v1.TaskRunComputeResources, overrides []TaskRunStepOverride) (errs *apis.FieldError) {
 	// Pod-level resources leave Step resources unchanged, so both may be set.
-	if computeResources == nil || computeResources.PodLevel != nil && *computeResources.PodLevel {
+	if computeResources == nil || computeResources.PodLevel {
 		return nil
 	}
 	for _, override := range overrides {

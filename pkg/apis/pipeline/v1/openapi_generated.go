@@ -3813,7 +3813,7 @@ func schema_pkg_apis_pipeline_v1_TaskRunComputeResources(ref common.ReferenceCal
 					},
 					"podLevel": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PodLevel sets the resources on the Pod (Pod.spec.resources) instead of dividing the requests across the Steps. Steps run sequentially, so the running Step can use the whole budget. Requires the Kubernetes PodLevelResources feature. Defaults to the value of \"default-task-run-compute-resources-at-pod-level\" in config-defaults.",
+							Description: "PodLevel sets the resources on the Pod (Pod.spec.resources) instead of dividing the requests across the Steps. Steps run sequentially, so the running Step can use the whole budget. Requires the Kubernetes PodLevelResources feature.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},

@@ -1011,7 +1011,7 @@ func TestTaskRunSpec_Validate(t *testing.T) {
 					Requests: corev1.ResourceList{corev1.ResourceMemory: corev1resources.MustParse("1Gi")},
 				},
 			}},
-			ComputeResources: &v1.TaskRunComputeResources{PodLevel: &[]bool{true}[0], ResourceRequirements: corev1.ResourceRequirements{
+			ComputeResources: &v1.TaskRunComputeResources{PodLevel: true, ResourceRequirements: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{corev1.ResourceMemory: corev1resources.MustParse("2Gi")},
 			}},
 		},

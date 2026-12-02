@@ -2931,7 +2931,6 @@ func TestPodBuild_TaskLevelResourceRequirements(t *testing.T) {
 		desc                     string
 		ts                       v1.TaskSpec
 		trs                      v1.TaskRunSpec
-		defaults                 map[string]string
 		expectedComputeResources []ExpectedComputeResources
 		wantPodResources         *corev1.ResourceRequirements
 	}{{
@@ -3078,33 +3077,23 @@ func TestPodBuild_TaskLevelResourceRequirements(t *testing.T) {
 			},
 		}},
 	}, {
-		desc: "pod-level resources from config default",
-		ts:   v1.TaskSpec{Steps: []v1.Step{{Name: "1st-step", Image: "image", Command: []string{"cmd"}}}},
+		desc: "pod-level resources",
+		ts: v1.TaskSpec{Steps: []v1.Step{{
+			Name: "1st-step", Image: "image", Command: []string{"cmd"},
+			ComputeResources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("100Mi")}},
+		}, {Name: "2nd-step", Image: "image", Command: []string{"cmd"}}}},
 		trs: v1.TaskRunSpec{
-			ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
+			ComputeResources: &v1.TaskRunComputeResources{PodLevel: true, ResourceRequirements: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
 			}},
 		},
-		defaults:                 map[string]string{"default-task-run-compute-resources-at-pod-level": "true"},
-		expectedComputeResources: []ExpectedComputeResources{{name: "step-1st-step"}},
-		wantPodResources: &corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
-		},
-	}, {
-		desc: "podLevel false overrides config default",
-		ts:   v1.TaskSpec{Steps: []v1.Step{{Name: "1st-step", Image: "image", Command: []string{"cmd"}}}},
-		trs: v1.TaskRunSpec{
-			ComputeResources: &v1.TaskRunComputeResources{PodLevel: &[]bool{false}[0], ResourceRequirements: corev1.ResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
-			}},
-		},
-		defaults: map[string]string{"default-task-run-compute-resources-at-pod-level": "true"},
 		expectedComputeResources: []ExpectedComputeResources{{
-			name: "step-1st-step",
-			ResourceRequirements: corev1.ResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
-			},
-		}},
+			name:                 "step-1st-step",
+			ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("100Mi")}},
+		}, {name: "step-2nd-step"}},
+		wantPodResources: &corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+		},
 	}}
 
 	for _, tc := range testcases {
@@ -3118,10 +3107,6 @@ func TestPodBuild_TaskLevelResourceRequirements(t *testing.T) {
 					Data:       enableAlphaAPI,
 				},
 			)
-			store.OnConfigChanged(&corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: config.GetDefaultsConfigName(), Namespace: system.Namespace()},
-				Data:       tc.defaults,
-			})
 
 			kubeclient := fakek8s.NewSimpleClientset(
 				&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"}},

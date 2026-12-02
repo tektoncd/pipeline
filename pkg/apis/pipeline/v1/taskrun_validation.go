@@ -340,7 +340,7 @@ func validateStepSpecs(specs []TaskRunStepSpec) (errs *apis.FieldError) {
 // validateTaskRunComputeResources ensures that compute resources are not configured at both the step level and the task level
 func validateTaskRunComputeResources(computeResources *TaskRunComputeResources, specs []TaskRunStepSpec) (errs *apis.FieldError) {
 	// Pod-level resources leave Step resources unchanged, so both may be set.
-	if computeResources == nil || computeResources.PodLevel != nil && *computeResources.PodLevel {
+	if computeResources == nil || computeResources.PodLevel {
 		return nil
 	}
 	for _, spec := range specs {

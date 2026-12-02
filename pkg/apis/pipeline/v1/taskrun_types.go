@@ -127,10 +127,9 @@ type TaskRunComputeResources struct {
 	// PodLevel sets the resources on the Pod (Pod.spec.resources) instead of
 	// dividing the requests across the Steps. Steps run sequentially, so the
 	// running Step can use the whole budget. Requires the Kubernetes
-	// PodLevelResources feature. Defaults to the value of
-	// "default-task-run-compute-resources-at-pod-level" in config-defaults.
+	// PodLevelResources feature.
 	// +optional
-	PodLevel *bool `json:"podLevel,omitempty"`
+	PodLevel bool `json:"podLevel,omitempty"`
 }
 
 // TaskRunDebug defines the breakpoint config for a particular TaskRun

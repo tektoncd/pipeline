@@ -1784,11 +1784,6 @@ func (in *TaskRun) DeepCopyObject() runtime.Object {
 func (in *TaskRunComputeResources) DeepCopyInto(out *TaskRunComputeResources) {
 	*out = *in
 	in.ResourceRequirements.DeepCopyInto(&out.ResourceRequirements)
-	if in.PodLevel != nil {
-		in, out := &in.PodLevel, &out.PodLevel
-		*out = new(bool)
-		**out = **in
-	}
 	return
 }
 
