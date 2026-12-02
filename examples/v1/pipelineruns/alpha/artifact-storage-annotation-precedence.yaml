@@ -1,0 +1,68 @@
+# This example demonstrates the storage config hierarchy: PipelineRun
+# annotations take precedence over Pipeline annotations, which take
+# precedence over namespace ConfigMaps.
+#
+# The ConfigMap below sets inline-threshold "1024"; the Pipeline annotation
+# overrides it to "0" (inlining disabled) and the PipelineRun annotation
+# overrides it back to "1024". No oci-repository is configured: if the
+# PipelineRun annotation did not win, inlining would be disabled and the
+# upload would fail with no repository — so the run succeeding proves the
+# PipelineRun annotation took effect.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: config-artifact-storage
+data:
+  enabled: "true"
+  inline-threshold: "1024"
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: annotation-precedence
+  annotations:
+    tekton.dev/artifact-storage-inline-threshold: "0"
+spec:
+  artifacts:
+    outputs:
+      - name: data
+        from: tasks.produce.outputs.data
+  tasks:
+    - name: produce
+      taskSpec:
+        artifacts:
+          outputs:
+            - name: data
+              type: content
+        steps:
+          - name: write
+            image: mirror.gcr.io/bash
+            script: |
+              #!/usr/bin/env bash
+              echo "precedence proof" > $(outputs.data.path)/message.txt
+    - name: consume
+      taskSpec:
+        artifacts:
+          inputs:
+            - name: data
+        steps:
+            - name: read
+              image: mirror.gcr.io/bash
+              script: |
+                #!/usr/bin/env bash
+                set -e
+                cat $(inputs.data.path)/message.txt
+      artifacts:
+        inputs:
+          - name: data
+            from: tasks.produce.outputs.data
+---
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: annotation-precedence-
+  annotations:
+    tekton.dev/artifact-storage-inline-threshold: "1024"
+spec:
+  pipelineRef:
+    name: annotation-precedence
