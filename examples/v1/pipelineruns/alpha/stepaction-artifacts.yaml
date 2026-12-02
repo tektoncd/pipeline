@@ -1,0 +1,73 @@
+# This example demonstrates artifact declarations on a StepAction.
+#
+# The StepAction declares a content output and writes it via
+# $(step.artifacts.outputs.<name>.path); the Task surfaces it as a Task-level
+# output (value: $(steps.<step>.artifacts.<name>)), and a downstream task
+# consumes it through a normal pipeline artifact binding. Storage is enabled
+# by the namespace-level ConfigMap below; the small artifact stays inline,
+# so no OCI repository is needed.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: config-artifact-storage
+data:
+  enabled: "true"
+---
+apiVersion: tekton.dev/v1alpha1
+kind: StepAction
+metadata:
+  name: produce-report
+spec:
+  artifacts:
+    outputs:
+      - name: report
+        type: content
+  image: mirror.gcr.io/bash
+  script: |
+    #!/usr/bin/env bash
+    echo "report from a stepaction" > $(step.artifacts.outputs.report.path)/report.txt
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: build-report
+spec:
+  artifacts:
+    outputs:
+      - name: report
+        value: $(steps.produce.artifacts.report)
+  steps:
+    - name: produce
+      ref:
+        name: produce-report
+---
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: stepaction-artifacts-
+spec:
+  pipelineSpec:
+    artifacts:
+      outputs:
+        - name: report
+          from: tasks.build.outputs.report
+    tasks:
+      - name: build
+        taskRef:
+          name: build-report
+      - name: consume
+        taskSpec:
+          artifacts:
+            inputs:
+              - name: report
+          steps:
+            - name: read
+              image: mirror.gcr.io/bash
+              script: |
+                #!/usr/bin/env bash
+                set -e
+                cat $(inputs.report.path)/report.txt
+        artifacts:
+          inputs:
+            - name: report
+              from: tasks.build.outputs.report
