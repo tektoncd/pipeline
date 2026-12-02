@@ -1,0 +1,73 @@
+# This example demonstrates the inline threshold: artifacts whose compressed
+# size is below the threshold are stored inline in the TaskRun status, while
+# larger ones are uploaded to the OCI backend.
+#
+# The producer writes a small artifact and a large, poorly-compressible one;
+# the consumer verifies both round-trip through the platform's fetch (the
+# registry path is exercised end-to-end: upload on the producer side, pull
+# and digest-verify on the consumer side). To see the threshold's routing
+# decision, inspect status.artifacts after the run: the small artifact's
+# value carries inline content, the large one a ref into the registry.
+# Storage is configured by the namespace-level ConfigMap below; in CI the
+# oci-repository placeholder is substituted with the CI registry, and
+# insecure allows its plain HTTP.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: config-artifact-storage
+data:
+  enabled: "true"
+  oci-repository: gcr.io/christiewilson-catfactory/tekton-artifacts
+  insecure: "true"
+  inline-threshold: "1024"
+---
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: artifact-inline-threshold-
+spec:
+  pipelineSpec:
+    artifacts:
+      outputs:
+        - name: small
+          from: tasks.produce.outputs.small
+        - name: large
+          from: tasks.produce.outputs.large
+    tasks:
+      - name: produce
+        taskSpec:
+          artifacts:
+            outputs:
+              - name: small
+                type: content
+              - name: large
+                type: content
+          steps:
+            - name: write
+              image: mirror.gcr.io/bash
+              script: |
+                #!/usr/bin/env bash
+                echo "small artifact" > $(outputs.small.path)/small.txt
+                # ~2.7KB of random base64: poorly compressible, so its
+                # gzipped size stays above the 1024-byte threshold
+                head -c 2048 /dev/urandom | base64 > $(outputs.large.path)/large.b64
+      - name: consume
+        taskSpec:
+          artifacts:
+            inputs:
+              - name: small
+              - name: large
+          steps:
+            - name: read
+              image: mirror.gcr.io/bash
+              script: |
+                #!/usr/bin/env bash
+                set -e
+                cat $(inputs.small.path)/small.txt
+                test -s $(inputs.large.path)/large.b64
+        artifacts:
+          inputs:
+            - name: small
+              from: tasks.produce.outputs.small
+            - name: large
+              from: tasks.produce.outputs.large
