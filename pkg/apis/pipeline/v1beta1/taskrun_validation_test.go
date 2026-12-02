@@ -27,6 +27,7 @@ import (
 	"github.com/tektoncd/pipeline/pkg/apis/config"
 	cfgtesting "github.com/tektoncd/pipeline/pkg/apis/config/testing"
 	pod "github.com/tektoncd/pipeline/pkg/apis/pipeline/pod"
+	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline/v1beta1"
 	"github.com/tektoncd/pipeline/test/diff"
 	corev1 "k8s.io/api/core/v1"
@@ -830,11 +831,11 @@ func TestTaskRunSpec_Invalidate(t *testing.T) {
 					},
 				},
 			}},
-			ComputeResources: &corev1.ResourceRequirements{
+			ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceMemory: corev1resources.MustParse("2Gi"),
 				},
-			},
+			}},
 		},
 		wantErr: apis.ErrMultipleOneOf(
 			"stepOverrides.resources",
@@ -847,11 +848,11 @@ func TestTaskRunSpec_Invalidate(t *testing.T) {
 			TaskRef: &v1beta1.TaskRef{
 				Name: "foo",
 			},
-			ComputeResources: &corev1.ResourceRequirements{
+			ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceMemory: corev1resources.MustParse("2Gi"),
 				},
-			},
+			}},
 		},
 		wc:      cfgtesting.EnableStableAPIFields,
 		wantErr: apis.ErrGeneric("computeResources requires \"enable-api-fields\" feature gate to be \"alpha\" or \"beta\" but it is \"stable\""),
@@ -945,22 +946,22 @@ func TestTaskRunSpec_Validate(t *testing.T) {
 		name: "valid task-level (spec.resources) resource requirements",
 		spec: v1beta1.TaskRunSpec{
 			TaskRef: &v1beta1.TaskRef{Name: "task"},
-			ComputeResources: &corev1.ResourceRequirements{
+			ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceMemory: corev1resources.MustParse("2Gi"),
 				},
-			},
+			}},
 		},
 		wc: cfgtesting.EnableAlphaAPIFields,
 	}, {
 		name: "valid sidecar and task-level (spec.resources) resource requirements",
 		spec: v1beta1.TaskRunSpec{
 			TaskRef: &v1beta1.TaskRef{Name: "task"},
-			ComputeResources: &corev1.ResourceRequirements{
+			ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceMemory: corev1resources.MustParse("2Gi"),
 				},
-			},
+			}},
 			SidecarOverrides: []v1beta1.TaskRunSidecarOverride{{
 				Name: "sidecar",
 				Resources: corev1.ResourceRequirements{

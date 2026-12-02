@@ -102,6 +102,13 @@ spec:
                           - type: integer
                           - type: string
                         x-kubernetes-int-or-string: true
+                    podLevel:
+                      description: |-
+                        PodLevel sets the resources on the Pod (Pod.spec.resources) instead of
+                        dividing the requests across the Steps. Steps run sequentially, so the
+                        running Step can use the whole budget. Requires the Kubernetes
+                        PodLevelResources feature.
+                      type: boolean
                     requests:
                       description: |-
                         Requests describes the minimum amount of compute resources required.
@@ -2404,6 +2411,13 @@ spec:
                           - type: integer
                           - type: string
                         x-kubernetes-int-or-string: true
+                    podLevel:
+                      description: |-
+                        PodLevel sets the resources on the Pod (Pod.spec.resources) instead of
+                        dividing the requests across the Steps. Steps run sequentially, so the
+                        running Step can use the whole budget. Requires the Kubernetes
+                        PodLevelResources feature.
+                      type: boolean
                     requests:
                       description: |-
                         Requests describes the minimum amount of compute resources required.

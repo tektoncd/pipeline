@@ -24,9 +24,9 @@ import (
 	"github.com/tektoncd/pipeline/pkg/apis/config"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline"
 	pod "github.com/tektoncd/pipeline/pkg/apis/pipeline/pod"
+	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	"github.com/tektoncd/pipeline/pkg/apis/validate"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/utils/strings/slices"
@@ -340,9 +340,13 @@ func validateStepOverrides(overrides []TaskRunStepOverride) (errs *apis.FieldErr
 }
 
 // validateTaskRunComputeResources ensures that compute resources are not configured at both the step level and the task level
-func validateTaskRunComputeResources(computeResources *corev1.ResourceRequirements, overrides []TaskRunStepOverride) (errs *apis.FieldError) {
+func validateTaskRunComputeResources(computeResources *v1.TaskRunComputeResources, overrides []TaskRunStepOverride) (errs *apis.FieldError) {
+	// Pod-level resources leave Step resources unchanged, so both may be set.
+	if computeResources == nil || computeResources.PodLevel {
+		return nil
+	}
 	for _, override := range overrides {
-		if override.Resources.Size() != 0 && computeResources != nil {
+		if override.Resources.Size() != 0 {
 			return apis.ErrMultipleOneOf(
 				"stepOverrides.resources",
 				"computeResources",
