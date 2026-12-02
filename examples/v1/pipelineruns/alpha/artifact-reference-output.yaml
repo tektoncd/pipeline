@@ -1,0 +1,58 @@
+# This example demonstrates a reference artifact output.
+#
+# The build task records a digest-pinned image reference — subject: true marks
+# it as the SLSA subject. The verify
+# task consumes it via $(inputs.image.uri): metadata only, nothing downloaded.
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: artifact-reference-output-
+spec:
+  pipelineSpec:
+    artifacts:
+      outputs:
+        - name: image
+          from: tasks.build.outputs.image
+    tasks:
+      - name: build
+        taskSpec:
+          results:
+            - name: image-ref
+          artifacts:
+            outputs:
+              - name: image
+                type: reference
+                subject: true
+          steps:
+            - name: push
+              image: mirror.gcr.io/bash
+              script: |
+                #!/usr/bin/env bash
+                set -e
+                # A real task pushes the image here; the reference itself only
+                # needs a well-formed uri@digest.
+                IMAGE_REF="registry.example.com/my-app@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+                echo -n "${IMAGE_REF}" > "$(results.image-ref.path)"
+                echo -n "${IMAGE_REF}" > "$(outputs.image.uri)"
+
+      - name: verify
+        taskSpec:
+          artifacts:
+            inputs:
+              - name: image
+                type: reference
+          steps:
+            - name: check
+              image: mirror.gcr.io/bash
+              script: |
+                #!/usr/bin/env bash
+                set -e
+                # The reference arrived as metadata only (no content was
+                # fetched); fail unless the digest-pinned uri is intact.
+                echo "received: $(inputs.image.uri)"
+                echo "$(inputs.image.uri)" | grep -q "@sha256:" \
+                  || { echo "reference input did not arrive"; exit 1; }
+        artifacts:
+          inputs:
+            - name: image
+              from: tasks.build.outputs.image
