@@ -1,0 +1,83 @@
+# This example demonstrates a pipeline combining content and reference artifacts.
+#
+# The source flows between tasks as a content artifact (uploaded and
+# digest-verified by the platform, stored inline in the status); the built
+# image flows as a reference artifact (uri@digest, nothing downloaded).
+# Storage is enabled by the namespace-level ConfigMap below — the example
+# runs in its own namespace, so it carries its own config. The small content
+# artifact stays under the inline threshold, so no OCI repository is needed.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: config-artifact-storage
+data:
+  enabled: "true"
+---
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: artifact-content-and-reference-
+spec:
+  pipelineSpec:
+    artifacts:
+      outputs:
+        - name: source
+          from: tasks.produce-source.outputs.source
+        - name: image
+          from: tasks.build.outputs.image
+    tasks:
+      - name: produce-source
+        taskSpec:
+          artifacts:
+            outputs:
+              - name: source
+                type: content
+          steps:
+            - name: write
+              image: mirror.gcr.io/bash
+              script: |
+                #!/usr/bin/env bash
+                echo "artifact example source" > $(outputs.source.path)/message.txt
+      - name: build
+        taskSpec:
+          artifacts:
+            inputs:
+              - name: source
+            outputs:
+              - name: image
+                type: reference
+                subject: true
+          steps:
+            - name: build-and-push
+              image: mirror.gcr.io/bash
+              script: |
+                #!/usr/bin/env bash
+                set -e
+                # Consume the content artifact (fetched and verified by the
+                # platform), then record the "pushed" image as a reference.
+                cat $(inputs.source.path)/message.txt
+                IMAGE_REF="registry.example.com/my-app@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+                echo -n "${IMAGE_REF}" > "$(outputs.image.uri)"
+        artifacts:
+          inputs:
+            - name: source
+              from: tasks.produce-source.outputs.source
+      - name: verify
+        taskSpec:
+          artifacts:
+            inputs:
+              - name: image
+                type: reference
+          steps:
+            - name: check
+              image: mirror.gcr.io/bash
+              script: |
+                #!/usr/bin/env bash
+                set -e
+                echo "received: $(inputs.image.uri)"
+                echo "$(inputs.image.uri)" | grep -q "@sha256:" \
+                  || { echo "reference input did not arrive"; exit 1; }
+        artifacts:
+          inputs:
+            - name: image
+              from: tasks.build.outputs.image
