@@ -4787,6 +4787,68 @@ status:
 	}
 }
 
+// TestHandlePodCreationError_ResourceQuotaEvaluationTimeout verifies that a transient
+// "resource quota evaluation timed out" Internal error is treated as a requeue rather than
+// a permanent failure. It uses a fresh TaskRun (not the shared one above) and asserts the
+// returned error itself, so that removing the requeue or the StartTime reset would fail here.
+func TestHandlePodCreationError_ResourceQuotaEvaluationTimeout(t *testing.T) {
+	taskRun := parse.MustParseV1TaskRun(t, `
+metadata:
+  name: test-taskrun-pod-creation-quota-timeout
+spec:
+  taskRef:
+    name: test-task
+status:
+  conditions:
+  - status: Unknown
+    type: Succeeded
+  startTime: "2022-01-01T00:00:00Z"
+`)
+	d := test.Data{
+		TaskRuns: []*v1.TaskRun{taskRun},
+		Tasks:    []*v1.Task{simpleTask},
+	}
+	testAssets, cancel := getTaskRunController(t, d)
+	defer cancel()
+
+	c := &Reconciler{
+		KubeClientSet:     testAssets.Clients.Kube,
+		PipelineClientSet: testAssets.Clients.Pipeline,
+		Clock:             testClock,
+		taskRunLister:     testAssets.Informers.TaskRun.Lister(),
+		limitrangeLister:  testAssets.Informers.LimitRange.Lister(),
+		metrics:           nil, // Not used
+		entrypointCache:   nil, // Not used
+		pvcHandler:        volumeclaim.NewPVCHandler(testAssets.Clients.Kube, testAssets.Logger),
+		tracerProvider:    trace.NewNoopTracerProvider(),
+	}
+
+	err := k8sapierrors.NewInternalError(errors.New("resource quota evaluation timed out"))
+	got := c.handlePodCreationError(taskRun, err)
+
+	if controller.IsPermanentError(got) {
+		t.Fatalf("expected a transient requeue error, got permanent: %v", got)
+	}
+	ok, after := controller.IsRequeueKey(got)
+	if !ok {
+		t.Fatalf("expected a requeue error, got: %v", got)
+	}
+	if after != time.Second {
+		t.Errorf("expected requeue after %v, got %v", time.Second, after)
+	}
+	if taskRun.Status.StartTime != nil {
+		t.Errorf("expected StartTime to be cleared, got %v", taskRun.Status.StartTime)
+	}
+	condition := taskRun.Status.GetCondition(apis.ConditionSucceeded)
+	if condition == nil {
+		t.Fatal("expected a Succeeded condition, got none")
+	}
+	if condition.Status != corev1.ConditionUnknown || condition.Reason != podconvert.ReasonPodPending {
+		t.Errorf("expected condition status %q reason %q, got status %q reason %q",
+			corev1.ConditionUnknown, podconvert.ReasonPodPending, condition.Status, condition.Reason)
+	}
+}
+
 // TestCreatePod_Backoff_WebhookTimeout validates the exponential backoff and retry logic in the createPod function.
 // It simulates scenarios where the creation of a Pod initially fails due to webhook timeouts (which should be retried)
 // and where it fails due to a non-retryable error (which should not be retried). The test ensures that the number of
