@@ -102,9 +102,17 @@ func UploadArtifact(ctx context.Context, output ArtifactOutput, provider artifac
 	h.Write(dataBytes)
 	digestHex := hex.EncodeToString(h.Sum(nil))
 
-	// Try to inline if the artifact fits the per-artifact threshold
-	if inlineThreshold > 0 && int(dataSize) <= inlineThreshold {
-		canInline := budget == nil || budget.TryConsume(int(dataSize))
+	// Try to inline if the artifact fits the per-artifact threshold.
+	encodedSize := base64.StdEncoding.EncodedLen(len(dataBytes))
+	if inlineThreshold > 0 && encodedSize <= inlineThreshold {
+		canInline := budget == nil
+		if !canInline {
+			var consumeErr error
+			canInline, consumeErr = budget.TryConsume(encodedSize)
+			if consumeErr != nil {
+				return nil, fmt.Errorf("updating inline budget for artifact %q: %w", output.Name, consumeErr)
+			}
+		}
 		if canInline {
 			return &pipelinev1.ArtifactValue{
 				Digest: map[pipelinev1.Algorithm]string{algorithmSHA256: digestHex},
@@ -115,18 +123,21 @@ func UploadArtifact(ctx context.Context, output ArtifactOutput, provider artifac
 		// Pod budget exhausted — fall through to backend upload.
 	}
 
-	// No provider configured — cannot fall back to backend upload.
-	if provider == nil {
+	// No usable upload target: either no provider or the output has no
+	// repository configured (storage disabled — TEP-0192 digest-only
+	// fallback). The inline path above already ran, so if we are here
+	// inlining either was not configured or did not succeed.
+	if provider == nil || output.Repository == "" {
 		if inlineThreshold > 0 {
-			if budget != nil && int(dataSize) <= inlineThreshold {
+			if budget != nil && encodedSize <= inlineThreshold {
 				return nil, &InlineBudgetExceededError{
 					ArtifactName: output.Name,
-					ArtifactSize: dataSize,
+					ArtifactSize: int64(encodedSize),
 					Remaining:    budget.Remaining(),
 				}
 			}
-			return nil, fmt.Errorf("artifact %q (%d bytes) exceeds inline threshold (%d) and no storage backend is configured",
-				output.Name, dataSize, inlineThreshold)
+			return nil, fmt.Errorf("artifact %q (%d bytes encoded) exceeds inline threshold (%d) and no storage backend is configured",
+				output.Name, encodedSize, inlineThreshold)
 		}
 		slog.Warn("Artifact storage is not enabled, content artifact will be digested but not uploaded. "+
 			"Set enabled: \"true\" in config-artifact-storage ConfigMap to enable uploads.",
@@ -177,8 +188,11 @@ func readReferenceArtifact(output ArtifactOutput) (*pipelinev1.ArtifactValue, er
 		return nil, fmt.Errorf("reference artifact %q: uri %q must carry a digest (\"...@sha256:<digest>\")", output.Name, uri)
 	}
 	digest := strings.TrimPrefix(uri[idx+1:], "sha256:")
-	if digest == "" {
-		return nil, fmt.Errorf("reference artifact %q: empty digest in uri %q", output.Name, uri)
+	if len(digest) != 64 {
+		return nil, fmt.Errorf("reference artifact %q: digest in uri %q must be 64 hex characters, got %d", output.Name, uri, len(digest))
+	}
+	if _, err := hex.DecodeString(digest); err != nil {
+		return nil, fmt.Errorf("reference artifact %q: invalid hex in digest %q: %w", output.Name, digest, err)
 	}
 	return &pipelinev1.ArtifactValue{
 		Uri: uri,
@@ -220,13 +234,22 @@ func DownloadArtifact(ctx context.Context, input ArtifactInput, provider artifac
 		Digest:   digestStr,
 	}
 
-	rc, err := artifactstorage.VerifiedFetch(ctx, provider, storageRef)
+	rc, err := provider.Fetch(ctx, storageRef)
 	if err != nil {
 		return fmt.Errorf("fetching artifact %q from %s: %w", input.Name, input.URI, err)
 	}
 	defer rc.Close()
 
-	return extractTarGz(rc, input.Path)
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return fmt.Errorf("reading artifact %q from %s: %w", input.Name, input.URI, err)
+	}
+
+	if err := verifyDigest(data, input.Digest); err != nil {
+		return fmt.Errorf("registry artifact %q: %w", input.Name, err)
+	}
+
+	return extractTarGz(bytes.NewReader(data), input.Path)
 }
 
 // verifyAndExtractInlineArtifact decodes base64 inline data, verifies its digest if

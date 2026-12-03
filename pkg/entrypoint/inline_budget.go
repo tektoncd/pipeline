@@ -32,55 +32,65 @@ type InlineBudgetTracker struct {
 }
 
 // NewInlineBudgetTracker creates a tracker that reads existing consumption
-// from budgetFile (if present) and enforces a pod-wide limit on raw inline
-// artifact bytes.
-func NewInlineBudgetTracker(budgetFile string, limit int) *InlineBudgetTracker {
+// from budgetFile and enforces a pod-wide limit on inline artifact bytes.
+// An absent file is treated as 0 usage. Any other read error (e.g.
+// permission denied when steps run as different UIDs) is returned so the
+// caller can fail rather than silently resetting the budget.
+func NewInlineBudgetTracker(budgetFile string, limit int) (*InlineBudgetTracker, error) {
 	t := &InlineBudgetTracker{
 		budgetFile: budgetFile,
 		limit:      limit,
 	}
 	data, err := os.ReadFile(budgetFile)
-	if err == nil {
-		n, parseErr := strconv.Atoi(strings.TrimSpace(string(data)))
-		if parseErr == nil && n >= 0 {
-			t.consumed = n
+	if err != nil {
+		if os.IsNotExist(err) {
+			return t, nil
 		}
+		return nil, fmt.Errorf("reading inline budget file %s: %w", budgetFile, err)
 	}
-	return t
+	n, parseErr := strconv.Atoi(strings.TrimSpace(string(data)))
+	if parseErr != nil || n < 0 {
+		return nil, fmt.Errorf("corrupt inline budget file %s: %w", budgetFile, parseErr)
+	}
+	t.consumed = n
+	return t, nil
 }
 
-// TryConsume attempts to reserve size raw bytes from the pod budget.
+// TryConsume attempts to reserve size bytes from the pod budget.
 // Returns true if the reservation succeeded, false if it would exceed the limit.
 // On success the consumed total is persisted to the budget file so subsequent
 // steps see the updated value.
-func (t *InlineBudgetTracker) TryConsume(size int) bool {
+func (t *InlineBudgetTracker) TryConsume(size int) (bool, error) {
 	if t.consumed+size > t.limit {
-		return false
+		return false, nil
 	}
 	t.consumed += size
-	t.persist()
-	return true
+	if err := t.persist(); err != nil {
+		t.consumed -= size
+		return false, err
+	}
+	return true, nil
 }
 
-// Refund releases size raw bytes previously reserved by TryConsume.
+// Refund releases size bytes previously reserved by TryConsume.
 // Used when an artifact was accepted into the budget but later falls back
 // to OCI because the encoded termination message would overflow.
-func (t *InlineBudgetTracker) Refund(size int) {
+func (t *InlineBudgetTracker) Refund(size int) error {
 	if size <= 0 {
-		return
+		return nil
 	}
 	t.consumed -= size
 	if t.consumed < 0 {
 		t.consumed = 0
 	}
-	t.persist()
+	return t.persist()
 }
 
-func (t *InlineBudgetTracker) persist() {
-	os.WriteFile(t.budgetFile, []byte(strconv.Itoa(t.consumed)), 0o600) //nolint:errcheck
+func (t *InlineBudgetTracker) persist() error {
+	return os.WriteFile(t.budgetFile, []byte(strconv.Itoa(t.consumed)), 0o600)
 }
 
-// Remaining returns the number of raw bytes still available for inlining.
+// Remaining returns the number of bytes still available for inlining.
 func (t *InlineBudgetTracker) Remaining() int {
 	r := t.limit - t.consumed
 	if r < 0 {
@@ -89,7 +99,7 @@ func (t *InlineBudgetTracker) Remaining() int {
 	return r
 }
 
-// Consumed returns the total raw bytes consumed so far.
+// Consumed returns the total bytes consumed so far.
 func (t *InlineBudgetTracker) Consumed() int {
 	return t.consumed
 }

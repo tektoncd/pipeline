@@ -18,6 +18,8 @@ package entrypoint
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -306,15 +308,16 @@ func (e Entrypointer) Go() error {
 			}
 		}
 
-		// Snapshot pre-step file counts so we only upload artifacts this step wrote to.
-		// The artifact output directories are on a shared volume; previous steps'
-		// files are visible but should not be re-uploaded.
-		preStepFileCounts := make(map[string]int)
+		// Snapshot directory fingerprints so we only upload artifacts this step
+		// changed. A fingerprint covers file paths, sizes, and modification
+		// times — catching both new files and in-place overwrites that a simple
+		// file count would miss.
+		preStepFingerprints := make(map[string]string)
 		for _, ao := range e.ArtifactOutputs {
 			if ao.Type == v1.ArtifactTypeReference {
 				continue
 			}
-			preStepFileCounts[ao.Name] = countFiles(ao.Path)
+			preStepFingerprints[ao.Name] = dirFingerprint(ao.Path)
 		}
 
 		ctx, cancel = context.WithCancel(ctx)
@@ -338,12 +341,17 @@ func (e Entrypointer) Go() error {
 		case allowExec:
 			err = e.Runner.Run(ctx, e.Command...)
 			// Upload output artifacts after successful step execution
-			if err == nil {
-				// Use a fresh context for uploads — the step context may be cancelled by the cancellation watcher
-				var budget *InlineBudgetTracker
-				if e.ArtifactInlineThreshold > 0 {
-					budget = NewInlineBudgetTracker(pipeline.InlineBudgetFile, pipeline.PodInlineBudget)
+			var budget *InlineBudgetTracker
+			if err == nil && e.ArtifactInlineThreshold > 0 {
+				var budgetErr error
+				budget, budgetErr = NewInlineBudgetTracker(pipeline.InlineBudgetFile, pipeline.PodInlineBudget)
+				if budgetErr != nil {
+					err = fmt.Errorf("loading inline budget: %w", budgetErr)
+					slog.Error("Failed to load inline budget tracker", slog.Any("error", budgetErr))
+					output = append(output, e.outputRunResult(budgetErr.Error()))
 				}
+			}
+			if err == nil {
 				uploadCtx := context.Background()
 				meta := ArtifactMetadata{
 					TaskRun:     e.ArtifactTaskRun,
@@ -351,8 +359,12 @@ func (e Entrypointer) Go() error {
 					Namespace:   e.ArtifactNamespace,
 				}
 				for _, ao := range e.ArtifactOutputs {
-					if ao.Type != v1.ArtifactTypeReference {
-						if countFiles(ao.Path) <= preStepFileCounts[ao.Name] {
+					if ao.Type == v1.ArtifactTypeReference {
+						if _, statErr := os.Stat(ao.Path); os.IsNotExist(statErr) {
+							continue
+						}
+					} else {
+						if dirFingerprint(ao.Path) == preStepFingerprints[ao.Name] {
 							continue
 						}
 					}
@@ -1004,19 +1016,27 @@ func writeToTempFile(v string) (*os.File, error) {
 	return tmp, nil
 }
 
-// countFiles returns the number of regular files in dir, including files
-// in subdirectories. Steps may write artifact content into subdirectories
-// of the output path, so the pre/post-step upload guard must count the
-// whole tree.
-func countFiles(dir string) int {
-	n := 0
-	_ = filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
-		if err == nil && d != nil && !d.IsDir() {
-			n++
+// dirFingerprint returns a hex-encoded hash of a directory's file tree.
+// It incorporates relative paths, sizes, and modification times so that
+// both new files and in-place overwrites produce a different fingerprint.
+func dirFingerprint(dir string) string {
+	h := sha256.New()
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil //nolint:nilerr // we want to skip unreadable entries and continue walking rather than aborting the whole fingerprint.
 		}
+		if d.IsDir() {
+			return nil
+		}
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			return nil //nolint:nilerr // skip entries whose metadata is unavailable
+		}
+		rel, _ := filepath.Rel(dir, path)
+		fmt.Fprintf(h, "%s\x00%d\x00%d\n", rel, info.Size(), info.ModTime().UnixNano())
 		return nil
 	})
-	return n
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func replaceValue(regex *regexp.Regexp, src string, stepDir string, getValue func(string, string) (string, error)) (string, error) {

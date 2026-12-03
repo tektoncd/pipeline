@@ -19,12 +19,33 @@ package entrypoint
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
+func mustNewTracker(t *testing.T, file string, limit int) *InlineBudgetTracker {
+	t.Helper()
+	bt, err := NewInlineBudgetTracker(file, limit)
+	if err != nil {
+		t.Fatalf("NewInlineBudgetTracker(%s, %d) failed: %v", file, limit, err)
+	}
+	return bt
+}
+
+func mustConsume(t *testing.T, bt *InlineBudgetTracker, size int) {
+	t.Helper()
+	ok, err := bt.TryConsume(size)
+	if err != nil {
+		t.Fatalf("TryConsume(%d) error: %v", size, err)
+	}
+	if !ok {
+		t.Fatalf("TryConsume(%d) should succeed", size)
+	}
+}
+
 func TestInlineBudgetTracker_BasicConsumption(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "budget")
-	bt := NewInlineBudgetTracker(f, 2048)
+	bt := mustNewTracker(t, f, 2048)
 
 	if bt.Remaining() != 2048 {
 		t.Errorf("Remaining() = %d, want 2048", bt.Remaining())
@@ -33,9 +54,7 @@ func TestInlineBudgetTracker_BasicConsumption(t *testing.T) {
 		t.Errorf("Consumed() = %d, want 0", bt.Consumed())
 	}
 
-	if !bt.TryConsume(1000) {
-		t.Fatal("TryConsume(1000) should succeed")
-	}
+	mustConsume(t, bt, 1000)
 	if bt.Remaining() != 1048 {
 		t.Errorf("Remaining() = %d, want 1048", bt.Remaining())
 	}
@@ -46,9 +65,13 @@ func TestInlineBudgetTracker_BasicConsumption(t *testing.T) {
 
 func TestInlineBudgetTracker_ExceedsLimit(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "budget")
-	bt := NewInlineBudgetTracker(f, 100)
+	bt := mustNewTracker(t, f, 100)
 
-	if bt.TryConsume(101) {
+	ok, err := bt.TryConsume(101)
+	if err != nil {
+		t.Fatalf("TryConsume(101) error: %v", err)
+	}
+	if ok {
 		t.Fatal("TryConsume(101) should fail with limit 100")
 	}
 	if bt.Consumed() != 0 {
@@ -58,12 +81,15 @@ func TestInlineBudgetTracker_ExceedsLimit(t *testing.T) {
 
 func TestInlineBudgetTracker_ExactLimit(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "budget")
-	bt := NewInlineBudgetTracker(f, 100)
+	bt := mustNewTracker(t, f, 100)
 
-	if !bt.TryConsume(100) {
-		t.Fatal("TryConsume(100) should succeed at exact limit")
+	mustConsume(t, bt, 100)
+
+	ok, err := bt.TryConsume(1)
+	if err != nil {
+		t.Fatalf("TryConsume(1) error: %v", err)
 	}
-	if bt.TryConsume(1) {
+	if ok {
 		t.Fatal("TryConsume(1) should fail after budget exhausted")
 	}
 	if bt.Remaining() != 0 {
@@ -74,14 +100,10 @@ func TestInlineBudgetTracker_ExactLimit(t *testing.T) {
 func TestInlineBudgetTracker_PersistsAcrossInstances(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "budget")
 
-	// Step 1 consumes 1000 bytes
-	bt1 := NewInlineBudgetTracker(f, 2048)
-	if !bt1.TryConsume(1000) {
-		t.Fatal("step 1: TryConsume(1000) should succeed")
-	}
+	bt1 := mustNewTracker(t, f, 2048)
+	mustConsume(t, bt1, 1000)
 
-	// Step 2 reads persisted state and tries to consume more
-	bt2 := NewInlineBudgetTracker(f, 2048)
+	bt2 := mustNewTracker(t, f, 2048)
 	if bt2.Consumed() != 1000 {
 		t.Errorf("step 2: Consumed() = %d, want 1000", bt2.Consumed())
 	}
@@ -89,18 +111,17 @@ func TestInlineBudgetTracker_PersistsAcrossInstances(t *testing.T) {
 		t.Errorf("step 2: Remaining() = %d, want 1048", bt2.Remaining())
 	}
 
-	// Should succeed within remaining budget
-	if !bt2.TryConsume(1000) {
-		t.Fatal("step 2: TryConsume(1000) should succeed")
-	}
+	mustConsume(t, bt2, 1000)
 
-	// Should fail — only 48 bytes left
-	if bt2.TryConsume(100) {
+	ok, err := bt2.TryConsume(100)
+	if err != nil {
+		t.Fatalf("TryConsume(100) error: %v", err)
+	}
+	if ok {
 		t.Fatal("step 2: TryConsume(100) should fail with only 48 remaining")
 	}
 
-	// Step 3 verifies final state
-	bt3 := NewInlineBudgetTracker(f, 2048)
+	bt3 := mustNewTracker(t, f, 2048)
 	if bt3.Consumed() != 2000 {
 		t.Errorf("step 3: Consumed() = %d, want 2000", bt3.Consumed())
 	}
@@ -108,7 +129,7 @@ func TestInlineBudgetTracker_PersistsAcrossInstances(t *testing.T) {
 
 func TestInlineBudgetTracker_NoFile(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "nonexistent", "budget")
-	bt := NewInlineBudgetTracker(f, 2048)
+	bt := mustNewTracker(t, f, 2048)
 
 	if bt.Consumed() != 0 {
 		t.Errorf("Consumed() = %d, want 0 when file doesn't exist", bt.Consumed())
@@ -124,9 +145,12 @@ func TestInlineBudgetTracker_CorruptFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bt := NewInlineBudgetTracker(f, 2048)
-	if bt.Consumed() != 0 {
-		t.Errorf("Consumed() = %d, want 0 for corrupt file", bt.Consumed())
+	_, err := NewInlineBudgetTracker(f, 2048)
+	if err == nil {
+		t.Fatal("expected error for corrupt budget file")
+	}
+	if !strings.Contains(err.Error(), "corrupt") {
+		t.Errorf("expected 'corrupt' in error, got: %v", err)
 	}
 }
 
@@ -136,20 +160,35 @@ func TestInlineBudgetTracker_NegativeValueInFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bt := NewInlineBudgetTracker(f, 2048)
-	if bt.Consumed() != 0 {
-		t.Errorf("Consumed() = %d, want 0 for negative value in file", bt.Consumed())
+	_, err := NewInlineBudgetTracker(f, 2048)
+	if err == nil {
+		t.Fatal("expected error for negative value in budget file")
+	}
+}
+
+func TestInlineBudgetTracker_UnreadableFile(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "budget")
+	if err := os.WriteFile(f, []byte("2048"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := NewInlineBudgetTracker(f, 2048)
+	if err == nil {
+		t.Fatal("expected error for unreadable budget file")
+	}
+	if !strings.Contains(err.Error(), "reading inline budget") {
+		t.Errorf("expected 'reading inline budget' in error, got: %v", err)
 	}
 }
 
 func TestInlineBudgetTracker_Refund(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "budget")
-	bt := NewInlineBudgetTracker(f, 2048)
+	bt := mustNewTracker(t, f, 2048)
 
-	if !bt.TryConsume(1500) {
-		t.Fatal("TryConsume(1500) should succeed")
+	mustConsume(t, bt, 1500)
+	if err := bt.Refund(1500); err != nil {
+		t.Fatalf("Refund(1500) error: %v", err)
 	}
-	bt.Refund(1500)
 	if bt.Consumed() != 0 {
 		t.Errorf("Consumed() = %d, want 0 after full refund", bt.Consumed())
 	}
@@ -158,14 +197,16 @@ func TestInlineBudgetTracker_Refund(t *testing.T) {
 	}
 
 	// Refund should persist for the next step
-	bt2 := NewInlineBudgetTracker(f, 2048)
+	bt2 := mustNewTracker(t, f, 2048)
 	if bt2.Consumed() != 0 {
 		t.Errorf("step 2: Consumed() = %d, want 0 after persisted refund", bt2.Consumed())
 	}
 
 	// Over-refund clamps to zero
-	bt2.TryConsume(100)
-	bt2.Refund(500)
+	mustConsume(t, bt2, 100)
+	if err := bt2.Refund(500); err != nil {
+		t.Fatalf("Refund(500) error: %v", err)
+	}
 	if bt2.Consumed() != 0 {
 		t.Errorf("Consumed() = %d, want 0 after over-refund", bt2.Consumed())
 	}

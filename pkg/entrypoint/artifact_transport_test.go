@@ -223,6 +223,33 @@ func TestUploadArtifact_ReferenceType_NoDigest(t *testing.T) {
 	}
 }
 
+func TestUploadArtifact_ReferenceType_InvalidDigest(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		uri  string
+	}{
+		{"too short", "registry.example.com/app@sha256:abcd"},
+		{"non-hex chars", "registry.example.com/app@sha256:" + strings.Repeat("g", 64)},
+		{"empty after prefix", "registry.example.com/app@sha256:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srcDir := t.TempDir()
+			uriFile := filepath.Join(srcDir, "image.uri")
+			if err := os.WriteFile(uriFile, []byte(tc.uri), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			output := ArtifactOutput{
+				Name: "image",
+				Type: "reference",
+				Path: uriFile,
+			}
+			if _, err := UploadArtifact(context.Background(), output, nil, 0, nil, ArtifactMetadata{}); err == nil {
+				t.Fatalf("expected error for invalid digest in uri %q", tc.uri)
+			}
+		})
+	}
+}
+
 func TestUploadArtifact_ContentType_NoProvider_DigestOnly(t *testing.T) {
 	srcDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(srcDir, "data.json"), []byte(`{"ok":true}`), 0o644); err != nil {
@@ -244,6 +271,42 @@ func TestUploadArtifact_ContentType_NoProvider_DigestOnly(t *testing.T) {
 	}
 	if av.Digest["sha256"] == "" {
 		t.Error("expected a sha256 digest even when storage is disabled")
+	}
+}
+
+func TestUploadArtifact_ProviderExists_EmptyRepository_DigestOnly(t *testing.T) {
+	reg := registry.New()
+	srv := httptest.NewServer(reg)
+	defer srv.Close()
+	provider := testOCIProvider(srv)
+
+	srcDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcDir, "data.json"), []byte(`{"ok":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	output := ArtifactOutput{
+		Name:       "results",
+		Type:       "content",
+		Path:       srcDir,
+		Repository: "", // storage disabled — no repository configured
+	}
+
+	av, err := UploadArtifact(context.Background(), output, provider, 0, nil, ArtifactMetadata{})
+	if err != nil {
+		t.Fatalf("UploadArtifact() error = %v, expected digest-only success per TEP-0192", err)
+	}
+	if av.Uri != "" {
+		t.Errorf("expected no Uri when repository is empty, got %q", av.Uri)
+	}
+	if av.Ref != nil {
+		t.Error("expected no Ref when repository is empty")
+	}
+	if av.Digest["sha256"] == "" {
+		t.Error("expected a sha256 digest even when repository is empty")
+	}
+	if av.Size == 0 {
+		t.Error("expected non-zero Size")
 	}
 }
 
@@ -298,6 +361,52 @@ func TestUploadArtifact_InlineExceedsThreshold_NoProvider_Error(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "exceeds inline threshold") {
 		t.Errorf("unexpected error message: %v", err)
+	}
+}
+
+func TestUploadArtifact_InlineEncodedSizeExceedsThreshold_FallsBackToProvider(t *testing.T) {
+	reg := registry.New()
+	srv := httptest.NewServer(reg)
+	defer srv.Close()
+	registryHost := strings.TrimPrefix(srv.URL, "http://")
+	provider := testOCIProvider(srv)
+
+	// Write content whose raw tar.gz is under the threshold but whose
+	// base64-encoded form exceeds it.  base64 inflates by ~4/3, so a
+	// threshold of 200 rejects a ~160-byte archive once encoded (~216 bytes).
+	srcDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcDir, "data.bin"), make([]byte, 100), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	buf, err := createTarGzBuffer(srcDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawSize := buf.Len()
+	encodedSize := base64.StdEncoding.EncodedLen(rawSize)
+	// Pick a threshold between raw and encoded size so raw fits but encoded doesn't.
+	threshold := (rawSize + encodedSize) / 2
+	if rawSize >= threshold || encodedSize <= threshold {
+		t.Fatalf("test setup broken: raw=%d encoded=%d threshold=%d", rawSize, encodedSize, threshold)
+	}
+
+	output := ArtifactOutput{
+		Name:       "encoded-overflow",
+		Type:       "content",
+		Path:       srcDir,
+		Repository: registryHost + "/artifacts/encoded-overflow",
+	}
+
+	av, err := UploadArtifact(context.Background(), output, provider, threshold, nil, ArtifactMetadata{})
+	if err != nil {
+		t.Fatalf("UploadArtifact() error = %v, expected fallback to backend upload", err)
+	}
+	if av.Inline != "" {
+		t.Error("expected no Inline — encoded size exceeds threshold")
+	}
+	if av.Uri == "" {
+		t.Error("expected Uri from backend upload fallback")
 	}
 }
 
@@ -358,8 +467,13 @@ func TestUploadArtifact_InlineBudgetExhausted_FallsBackToProvider(t *testing.T) 
 	}
 
 	budgetFile := filepath.Join(t.TempDir(), "budget")
-	budget := NewInlineBudgetTracker(budgetFile, 10)
-	budget.TryConsume(10)
+	budget, budgetErr := NewInlineBudgetTracker(budgetFile, 10)
+	if budgetErr != nil {
+		t.Fatal(budgetErr)
+	}
+	if _, consumeErr := budget.TryConsume(10); consumeErr != nil {
+		t.Fatal(consumeErr)
+	}
 
 	av, err := UploadArtifact(context.Background(), output, provider, 4096, budget, ArtifactMetadata{})
 	if err != nil {
@@ -386,15 +500,20 @@ func TestUploadArtifact_InlineBudgetExhausted_NoProvider_Error(t *testing.T) {
 	}
 
 	budgetFile := filepath.Join(t.TempDir(), "budget")
-	budget := NewInlineBudgetTracker(budgetFile, 10)
-	budget.TryConsume(10)
+	budget, budgetErr := NewInlineBudgetTracker(budgetFile, 10)
+	if budgetErr != nil {
+		t.Fatal(budgetErr)
+	}
+	if _, consumeErr := budget.TryConsume(10); consumeErr != nil {
+		t.Fatal(consumeErr)
+	}
 
 	_, err := UploadArtifact(context.Background(), output, nil, 4096, budget, ArtifactMetadata{})
 	if err == nil {
 		t.Fatal("expected error when budget is exhausted and no provider is configured")
 	}
-	var budgetErr *InlineBudgetExceededError
-	if !errors.As(err, &budgetErr) {
+	var exceededErr *InlineBudgetExceededError
+	if !errors.As(err, &exceededErr) {
 		t.Errorf("expected InlineBudgetExceededError, got %T: %v", err, err)
 	}
 }
@@ -412,7 +531,10 @@ func TestUploadArtifact_InlineBudgetAllowsInline(t *testing.T) {
 	}
 
 	budgetFile := filepath.Join(t.TempDir(), "budget")
-	budget := NewInlineBudgetTracker(budgetFile, 2048)
+	budget, budgetErr := NewInlineBudgetTracker(budgetFile, 2048)
+	if budgetErr != nil {
+		t.Fatal(budgetErr)
+	}
 
 	av, err := UploadArtifact(context.Background(), output, nil, 4096, budget, ArtifactMetadata{})
 	if err != nil {
@@ -467,6 +589,47 @@ func TestDownloadArtifact_OCI_RoundTrip(t *testing.T) {
 	}
 	if string(content) != `{"ok":true}` {
 		t.Errorf("content mismatch: got %q", string(content))
+	}
+}
+
+func TestDownloadArtifact_OCI_WrongDigest(t *testing.T) {
+	reg := registry.New()
+	srv := httptest.NewServer(reg)
+	defer srv.Close()
+	registryHost := strings.TrimPrefix(srv.URL, "http://")
+	provider := testOCIProvider(srv)
+
+	srcDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcDir, "data.json"), []byte(`{"ok":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	output := ArtifactOutput{
+		Name:       "tampered",
+		Type:       "content",
+		Path:       srcDir,
+		Repository: registryHost + "/artifacts/tampered",
+	}
+
+	ctx := context.Background()
+	av, err := UploadArtifact(ctx, output, provider, 0, nil, ArtifactMetadata{})
+	if err != nil {
+		t.Fatalf("UploadArtifact() error = %v", err)
+	}
+
+	dstDir := t.TempDir()
+	input := ArtifactInput{
+		Name:   "tampered",
+		URI:    av.Uri,
+		Path:   dstDir,
+		Digest: map[string]string{"sha256": strings.Repeat("f", 64)},
+	}
+	err = DownloadArtifact(ctx, input, provider)
+	if err == nil {
+		t.Fatal("expected error for wrong digest on registry fetch path")
+	}
+	if !strings.Contains(err.Error(), "digest") {
+		t.Errorf("expected digest-related error, got: %v", err)
 	}
 }
 
