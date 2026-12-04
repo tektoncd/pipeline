@@ -69,8 +69,14 @@ rules:
     verbs: ["list", "create", "update", "patch"]
   # Read-only access to these.
   - apiGroups: [""]
-    resources: ["configmaps", "limitranges", "secrets", "serviceaccounts"]
+    resources: ["configmaps", "limitranges", "serviceaccounts"]
     verbs: ["get", "list", "watch"]
+  # Secrets: read access for credential initialization, plus create
+  # for mirroring artifact registry credentials into TaskRun namespaces
+  # (OwnerReferences handle deletion via garbage collection).
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create"]
   # Read-write access to StatefulSets for Affinity Assistant.
   - apiGroups: ["apps"]
     resources: ["statefulsets"]
