@@ -42,11 +42,10 @@ var (
 )
 
 const (
-	taskRef        = "taskRef"
-	taskSpec       = "taskSpec"
-	pipelineRef    = "pipelineRef"
-	pipelineSpec   = "pipelineSpec"
-	ttParamsPrefix = "tt.params"
+	taskRef      = "taskRef"
+	taskSpec     = "taskSpec"
+	pipelineRef  = "pipelineRef"
+	pipelineSpec = "pipelineSpec"
 )
 
 // SupportedVerbs returns the operations that validation should be called for
@@ -854,12 +853,11 @@ func validateMatrix(ctx context.Context, tasks []PipelineTask) (errs *apis.Field
 }
 
 func validateVarSubstitutionExpressions(tasks []PipelineTask, fieldPath string) (errs *apis.FieldError) {
-	validPrefixes := sets.NewString("params", "tasks", "finally", "context", "workspaces", "results", "credentials", "steps", "step", "artifacts", ttParamsPrefix)
 	for idx, task := range tasks {
 		for _, param := range task.Params {
 			if expressions, ok := GetVarSubstitutionExpressionsForParam(param); ok {
 				for _, expression := range expressions {
-					if err := validateVarSubstitutionPrefix(expression, validPrefixes); err != nil {
+					if err := substitution.ValidateVariableSubstitutionPrefix(expression); err != nil {
 						errs = errs.Also(err.ViaField("value").ViaFieldKey("params", param.Name).ViaFieldIndex(fieldPath, idx))
 					}
 				}
@@ -868,7 +866,7 @@ func validateVarSubstitutionExpressions(tasks []PipelineTask, fieldPath string) 
 		for i, we := range task.WhenExpressions {
 			if expressions, ok := we.GetVarSubstitutionExpressions(); ok {
 				for _, expression := range expressions {
-					if err := validateVarSubstitutionPrefix(expression, validPrefixes); err != nil {
+					if err := substitution.ValidateVariableSubstitutionPrefix(expression); err != nil {
 						errs = errs.Also(err.ViaFieldIndex("when", i).ViaFieldIndex(fieldPath, idx))
 					}
 				}
@@ -878,7 +876,7 @@ func validateVarSubstitutionExpressions(tasks []PipelineTask, fieldPath string) 
 			for _, param := range task.Matrix.Params {
 				if expressions, ok := GetVarSubstitutionExpressionsForParam(param); ok {
 					for _, expression := range expressions {
-						if err := validateVarSubstitutionPrefix(expression, validPrefixes); err != nil {
+						if err := substitution.ValidateVariableSubstitutionPrefix(expression); err != nil {
 							errs = errs.Also(err.ViaField("value").ViaFieldKey("matrix.params", param.Name).ViaFieldIndex(fieldPath, idx))
 						}
 					}
@@ -888,7 +886,7 @@ func validateVarSubstitutionExpressions(tasks []PipelineTask, fieldPath string) 
 				for _, param := range include.Params {
 					if expressions, ok := GetVarSubstitutionExpressionsForParam(param); ok {
 						for _, expression := range expressions {
-							if err := validateVarSubstitutionPrefix(expression, validPrefixes); err != nil {
+							if err := substitution.ValidateVariableSubstitutionPrefix(expression); err != nil {
 								errs = errs.Also(err.ViaField("value").ViaFieldKey("params", param.Name).ViaFieldIndex("matrix.include", i).ViaFieldIndex(fieldPath, idx))
 							}
 						}
@@ -898,26 +896,6 @@ func validateVarSubstitutionExpressions(tasks []PipelineTask, fieldPath string) 
 		}
 	}
 	return errs
-}
-
-// validateVarSubstitutionPrefix returns an error if expression looks like a Tekton
-// variable reference (contains ".") but does not start with a known prefix.
-// Expressions without a "." such as "$(ls)" are treated as shell command
-// substitution and are allowed.
-func validateVarSubstitutionPrefix(expression string, validPrefixes sets.String) *apis.FieldError {
-	if !strings.Contains(expression, ".") {
-		return nil
-	}
-	fields := strings.SplitN(expression, ".", 3)
-	if validPrefixes.Has(fields[0]) ||
-		(len(fields) > 1 && validPrefixes.Has(fields[0]+"."+fields[1]) &&
-			(fields[0]+"."+fields[1] != ttParamsPrefix || (len(fields) > 2 && fields[2] != ""))) {
-		return nil
-	}
-	return apis.ErrInvalidValue(
-		fmt.Sprintf("invalid variable reference %q, must start with a valid prefix: params, tasks, finally, context, workspaces, results, credentials, steps, step, artifacts, or tt.params; if you meant a shell variable, use ${VAR} instead", "$("+expression+")"),
-		"",
-	)
 }
 
 // findAndValidateResultRefsForMatrix checks that any result references to Matrixed PipelineTasks if consumed
