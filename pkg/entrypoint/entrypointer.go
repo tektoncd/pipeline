@@ -23,9 +23,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
-
 	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -358,6 +357,7 @@ func (e Entrypointer) Go() error {
 					PipelineRun: e.ArtifactPipelineRun,
 					Namespace:   e.ArtifactNamespace,
 				}
+				pendingResultsSize := e.estimatePendingResultsBytes()
 				for _, ao := range e.ArtifactOutputs {
 					if ao.Type == v1.ArtifactTypeReference {
 						if _, statErr := os.Stat(ao.Path); os.IsNotExist(statErr) {
@@ -380,11 +380,36 @@ func (e Entrypointer) Go() error {
 						err = fmt.Errorf("marshalling artifact value %s: %w", ao.Name, jsonErr)
 						break
 					}
-					output = append(output, result.RunResult{
+					newEntry := result.RunResult{
 						Key:        "artifact-" + ao.Name,
 						Value:      string(avJSON),
 						ResultType: result.StepArtifactsResultType,
-					})
+					}
+					if av.Inline != "" && e.ArtifactProvider != nil && ao.Repository != "" {
+						if wouldOverflowTerminationMessage(output, newEntry, pendingResultsSize) {
+							slog.Info("Inline artifact would overflow termination message, falling back to backend",
+								slog.String("name", ao.Name))
+							if budget != nil {
+								if refundErr := budget.Refund(len(av.Inline)); refundErr != nil {
+									slog.Warn("Failed to refund inline budget", slog.String("name", ao.Name), slog.Any("error", refundErr))
+								}
+							}
+							av, uploadErr = UploadArtifact(uploadCtx, ao, e.ArtifactProvider, 0, nil, meta)
+							if uploadErr != nil {
+								err = fmt.Errorf("uploading artifact %s (backend fallback): %w", ao.Name, uploadErr)
+								slog.Error("Error uploading artifact to backend", slog.String("name", ao.Name), slog.Any("error", uploadErr))
+								output = append(output, e.outputRunResult(uploadErr.Error()))
+								break
+							}
+							avJSON, jsonErr = json.Marshal(av)
+							if jsonErr != nil {
+								err = fmt.Errorf("marshalling artifact value %s: %w", ao.Name, jsonErr)
+								break
+							}
+							newEntry.Value = string(avJSON)
+						}
+					}
+					output = append(output, newEntry)
 				}
 			}
 		default:
@@ -1017,8 +1042,9 @@ func writeToTempFile(v string) (*os.File, error) {
 }
 
 // dirFingerprint returns a hex-encoded hash of a directory's file tree.
-// It incorporates relative paths, sizes, and modification times so that
-// both new files and in-place overwrites produce a different fingerprint.
+// It hashes each file's relative path and full contents so that any change
+// — including overwrites that preserve size and modification time (e.g.
+// cp -p) — produces a different fingerprint.
 func dirFingerprint(dir string) string {
 	h := sha256.New()
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
@@ -1028,15 +1054,70 @@ func dirFingerprint(dir string) string {
 		if d.IsDir() {
 			return nil
 		}
-		info, infoErr := d.Info()
-		if infoErr != nil {
-			return nil //nolint:nilerr // skip entries whose metadata is unavailable
-		}
 		rel, _ := filepath.Rel(dir, path)
-		fmt.Fprintf(h, "%s\x00%d\x00%d\n", rel, info.Size(), info.ModTime().UnixNano())
+		content, readErr := os.ReadFile(path) //nolint:gosec // path is within the artifact output dir owned by this pod
+		if readErr != nil {
+			return nil //nolint:nilerr // skip unreadable files
+		}
+		fmt.Fprintf(h, "%s\x00", rel)
+		h.Write(content)
+		h.Write([]byte{0})
 		return nil
 	})
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// wouldOverflowTerminationMessage checks whether adding newEntry to the
+// current output, combined with the estimated size of pending task/step
+// results, would exceed the Kubernetes termination message limit.
+func wouldOverflowTerminationMessage(output []result.RunResult, newEntry result.RunResult, pendingResultsSize int) bool {
+	trial := make([]result.RunResult, len(output)+1)
+	copy(trial, output)
+	trial[len(output)] = newEntry
+	data, err := json.Marshal(trial)
+	if err != nil {
+		return true
+	}
+	return len(data)+pendingResultsSize > termination.MaxContainerTerminationMessageLength
+}
+
+// estimatePendingResultsBytes pre-reads task and step result files and
+// estimates how many bytes they will contribute to the termination message.
+// This lets the artifact upload loop avoid inlining when the total message
+// would overflow.
+func (e Entrypointer) estimatePendingResultsBytes() int {
+	total := 0
+	resultPath := pipeline.DefaultResultPath
+	if e.ResultsDirectory != "" {
+		resultPath = e.ResultsDirectory
+	}
+	for _, name := range e.Results {
+		if name == "" {
+			continue
+		}
+		if data, err := os.ReadFile(filepath.Join(resultPath, name)); err == nil {
+			entry := result.RunResult{Key: name, Value: string(data), ResultType: result.TaskRunResultType}
+			if b, err := json.Marshal(entry); err == nil {
+				total += len(b) + 1
+			}
+		}
+	}
+	stepResultPath := filepath.Join(e.StepMetadataDir, "results")
+	if e.ResultsDirectory != "" {
+		stepResultPath = e.ResultsDirectory
+	}
+	for _, name := range e.StepResults {
+		if name == "" {
+			continue
+		}
+		if data, err := os.ReadFile(filepath.Join(stepResultPath, name)); err == nil {
+			entry := result.RunResult{Key: name, Value: string(data), ResultType: result.StepResultType}
+			if b, err := json.Marshal(entry); err == nil {
+				total += len(b) + 1
+			}
+		}
+	}
+	return total
 }
 
 func replaceValue(regex *regexp.Regexp, src string, stepDir string, getValue func(string, string) (string, error)) (string, error) {

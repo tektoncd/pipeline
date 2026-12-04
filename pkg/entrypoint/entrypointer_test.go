@@ -2563,6 +2563,109 @@ func (f *fakeCallbackRunner) Run(ctx context.Context, args ...string) error {
 	return nil
 }
 
+func TestWouldOverflowTerminationMessage(t *testing.T) {
+	smallEntry := result.RunResult{
+		Key:        "artifact-small",
+		Value:      `{"digest":{"sha256":"abc"},"size":10}`,
+		ResultType: result.StepArtifactsResultType,
+	}
+	largeValue := strings.Repeat("x", 3000)
+	largeEntry := result.RunResult{
+		Key:        "artifact-large",
+		Value:      largeValue,
+		ResultType: result.StepArtifactsResultType,
+	}
+
+	tests := []struct {
+		name               string
+		output             []result.RunResult
+		newEntry           result.RunResult
+		pendingResultsSize int
+		wantOverflow       bool
+	}{
+		{
+			name:               "small entry with no pending results fits",
+			output:             []result.RunResult{},
+			newEntry:           smallEntry,
+			pendingResultsSize: 0,
+			wantOverflow:       false,
+		},
+		{
+			name:               "small entry with large pending results overflows",
+			output:             []result.RunResult{},
+			newEntry:           smallEntry,
+			pendingResultsSize: 4096,
+			wantOverflow:       true,
+		},
+		{
+			name:               "large existing output plus new entry overflows",
+			output:             []result.RunResult{largeEntry},
+			newEntry:           largeEntry,
+			pendingResultsSize: 0,
+			wantOverflow:       true,
+		},
+		{
+			name:               "small entry with moderate pending results fits",
+			output:             []result.RunResult{},
+			newEntry:           smallEntry,
+			pendingResultsSize: 2000,
+			wantOverflow:       false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := wouldOverflowTerminationMessage(tt.output, tt.newEntry, tt.pendingResultsSize)
+			if got != tt.wantOverflow {
+				t.Errorf("wouldOverflowTerminationMessage() = %v, want %v", got, tt.wantOverflow)
+			}
+		})
+	}
+}
+
+func TestEstimatePendingResultsBytes(t *testing.T) {
+	tmpDir := t.TempDir()
+	// When ResultsDirectory is set, both task and step results read from it.
+	resultDir := filepath.Join(tmpDir, "results")
+	if err := os.MkdirAll(resultDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(resultDir, "task-result"), []byte("task-value"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(resultDir, "step-result"), []byte("step-value"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	e := Entrypointer{
+		Results:          []string{"task-result", "missing-result"},
+		StepResults:      []string{"step-result"},
+		ResultsDirectory: resultDir,
+		StepMetadataDir:  tmpDir,
+	}
+
+	got := e.estimatePendingResultsBytes()
+	if got <= 0 {
+		t.Fatalf("estimatePendingResultsBytes() = %d, want > 0", got)
+	}
+
+	taskEntry := result.RunResult{Key: "task-result", Value: "task-value", ResultType: result.TaskRunResultType}
+	stepEntry := result.RunResult{Key: "step-result", Value: "step-value", ResultType: result.StepResultType}
+	taskJSON, err := json.Marshal(taskEntry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stepJSON, err := json.Marshal(stepEntry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := len(taskJSON) + 1 + len(stepJSON) + 1
+
+	if got != expected {
+		t.Errorf("estimatePendingResultsBytes() = %d, want %d", got, expected)
+	}
+}
+
 func TestDirFingerprint(t *testing.T) {
 	dir := t.TempDir()
 
@@ -2580,16 +2683,35 @@ func TestDirFingerprint(t *testing.T) {
 		t.Error("fingerprint should change after adding a file")
 	}
 
-	// Overwriting the file with different content changes the fingerprint
-	// (the bug that countFiles missed: file count stays the same but
-	// the modification time and/or size change).
-	time.Sleep(10 * time.Millisecond)
+	// Overwriting the file with different content changes the fingerprint.
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("updated-content"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	fpOverwritten := dirFingerprint(dir)
 	if fpOverwritten == fpOneFile {
 		t.Error("fingerprint should change after overwriting a file")
+	}
+
+	// Same-size overwrite with preserved mtime is still detected (the
+	// cp -p case the reviewer flagged: metadata stays identical but
+	// content differs).
+	filePath := filepath.Join(dir, "a.txt")
+	info, infoErr := os.Stat(filePath)
+	if infoErr != nil {
+		t.Fatal(infoErr)
+	}
+	origMtime := info.ModTime()
+	// Write different content of the same length.
+	if err := os.WriteFile(filePath, []byte("UPDATED-CONTENT"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Restore original mtime to simulate cp -p.
+	if err := os.Chtimes(filePath, origMtime, origMtime); err != nil {
+		t.Fatal(err)
+	}
+	fpCpP := dirFingerprint(dir)
+	if fpCpP == fpOverwritten {
+		t.Error("fingerprint should change after same-size overwrite with preserved mtime (cp -p)")
 	}
 
 	// Nested files are included.
