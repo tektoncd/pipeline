@@ -212,6 +212,23 @@ func symlinkTargetComponents(symlinkPathspec string, rawTarget []byte) ([]string
 	return strings.Split(target, "/"), nil
 }
 
+// gitObjectFetchError marks a failure of the underlying "git ls-tree" or
+// "git cat-file" command resolveViaGitObjects issues against the local
+// object database -- as distinct from the walk's own rejections (an
+// absolute target, a root escape, a symlink cycle, a path that's
+// genuinely missing). Only this class of failure is safe to retry and,
+// on exhaustion, fall back from to a full clone: retrying or recloning a
+// rejection would reach the exact same rejection, at the cost of cloning
+// a potentially very large repository for no benefit. See
+// resolveViaGitObjectsWithRetry in repository.go, the only place this is
+// unwrapped.
+type gitObjectFetchError struct {
+	err error
+}
+
+func (e *gitObjectFetchError) Error() string { return e.err.Error() }
+func (e *gitObjectFetchError) Unwrap() error { return e.err }
+
 // lsTreeEntry looks up a single literal pathspec against HEAD. ok is
 // false, with no error, when the path simply doesn't exist at that exact
 // location -- which is also what happens when an intermediate component
@@ -220,7 +237,7 @@ func symlinkTargetComponents(symlinkPathspec string, rawTarget []byte) ([]string
 func (repo *repository) lsTreeEntry(ctx context.Context, pathspec string) (entry gitTreeEntry, ok bool, err error) {
 	out, err := repo.execGit(ctx, "ls-tree", "HEAD", "--", pathspec)
 	if err != nil {
-		return gitTreeEntry{}, false, err
+		return gitTreeEntry{}, false, &gitObjectFetchError{err: err}
 	}
 	line := strings.TrimSpace(string(out))
 	if line == "" {
@@ -235,5 +252,9 @@ func (repo *repository) lsTreeEntry(ctx context.Context, pathspec string) (entry
 }
 
 func (repo *repository) catFileBlob(ctx context.Context, sha string) ([]byte, error) {
-	return repo.execGit(ctx, "cat-file", "-p", "--", sha)
+	out, err := repo.execGit(ctx, "cat-file", "-p", "--", sha)
+	if err != nil {
+		return nil, &gitObjectFetchError{err: err}
+	}
+	return out, nil
 }

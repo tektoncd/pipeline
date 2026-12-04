@@ -280,6 +280,64 @@ func (repo *repository) execGit(ctx context.Context, subCmd string, args ...stri
 	return out, err
 }
 
+// resolveViaGitObjectsWithRetry retries a resolveViaGitObjects failure once
+// (see filteredOperationAttempts) when it was caused by its own "git
+// ls-tree"/"git cat-file" commands failing (a gitObjectFetchError) -- the
+// same treatment every other filtered git operation in this package
+// already gets. A rejection from the walk itself (an absolute target, a
+// root escape, a symlink cycle, a path that's genuinely missing) is never
+// retried: a second attempt would return the exact same rejection, and
+// the caller must not fall back to a full clone for it either.
+func (repo *repository) resolveViaGitObjectsWithRetry(ctx context.Context, givenPath string) ([]byte, error) {
+	var content []byte
+	var err error
+	for attempt := 1; attempt <= filteredOperationAttempts; attempt++ {
+		content, err = repo.resolveViaGitObjects(ctx, givenPath)
+		if err == nil {
+			return content, nil
+		}
+		var fetchErr *gitObjectFetchError
+		if !errors.As(err, &fetchErr) {
+			return nil, err
+		}
+		if attempt < filteredOperationAttempts {
+			logging.FromContext(ctx).Debugf("git resolver: symlink resolution attempt %d/%d failed (%v), retrying", attempt, filteredOperationAttempts, err)
+		}
+	}
+	return nil, err
+}
+
+// fallBackToFullCloneAfterSymlinkFailure is reached once
+// resolveViaGitObjectsWithRetry has exhausted its retries on a
+// gitObjectFetchError: the same situation that already falls back to a
+// full clone everywhere else in this package (see checkout). The fallback
+// is pinned to the commit already checked out in this, still-intact,
+// partial clone -- captured here before cloneFull wipes repo.directory --
+// rather than to the resolver's own revision parameter, which may name a
+// moving branch or tag that could have advanced since this request's
+// checkout and would then no longer match the content already resolved
+// against. originalErr is returned, unwrapped, if the fallback itself
+// cannot get a pinned revision or fails to reclone.
+func (repo *repository) fallBackToFullCloneAfterSymlinkFailure(ctx context.Context, givenPath string, originalErr error) ([]byte, error) {
+	pinnedRevision, err := repo.currentRevision(ctx)
+	if err != nil {
+		return nil, originalErr
+	}
+	logging.FromContext(ctx).Debugf("git resolver: symlink resolution failed after retry (%v), falling back to a full clone", originalErr)
+
+	if err := repo.cloneFull(ctx); err != nil {
+		return nil, err
+	}
+	if err := repo.fetchAndCheckoutWithRetry(ctx, pinnedRevision); err != nil {
+		return nil, err
+	}
+	// repo.partial is now false, so this re-reads the symlink chain,
+	// now fully materialised on disk, through the ordinary
+	// filepath.EvalSymlinks path below -- the same path a full clone
+	// always used, before this PR, for every symlink.
+	return repo.getFileContent(ctx, givenPath)
+}
+
 func (repo *repository) getFileContent(ctx context.Context, givenPath string) ([]byte, error) {
 	if _, err := os.Stat(repo.directory); errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("repository clone no longer exists, used after cleaned? %w", err)
@@ -316,7 +374,17 @@ func (repo *repository) getFileContent(ctx context.Context, givenPath string) ([
 				// and a more specific error for a symlink that escapes the
 				// repository or a chain that's too deep -- both worth
 				// surfacing rather than collapsing into a generic message.
-				return repo.resolveViaGitObjects(ctx, givenPath)
+				content, err := repo.resolveViaGitObjectsWithRetry(ctx, givenPath)
+				if err == nil {
+					return content, nil
+				}
+				var fetchErr *gitObjectFetchError
+				if !errors.As(err, &fetchErr) {
+					// A rejection from the walk itself, not a command
+					// failure -- see resolveViaGitObjectsWithRetry.
+					return nil, err
+				}
+				return repo.fallBackToFullCloneAfterSymlinkFailure(ctx, givenPath, err)
 			}
 			return nil, errors.New("file does not exist")
 		}

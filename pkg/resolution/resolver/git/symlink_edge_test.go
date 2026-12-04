@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -174,8 +175,17 @@ func TestSymlinkTargetComponents_Validation(t *testing.T) {
 	}
 }
 
+// TestGetFileContent_SymlinkObjectFailures verifies that a failure while
+// resolving a dangling symlink through git's object database still ends
+// in a hard error, without returning any content, when the fallback this
+// failure now triggers (see TestGetFileContent_SymlinkResolution_
+// FallbackOnPersistentFailure) cannot itself recover: a canceled context
+// breaks every subsequent git invocation including the fallback's, and a
+// genuinely unreachable source -- not just a lazy blob fetch that failed
+// in passing -- leaves the fallback's own full reclone with nothing to
+// recover from either.
 func TestGetFileContent_SymlinkObjectFailures(t *testing.T) {
-	for _, failure := range []string{"canceled context", "unavailable remote"} {
+	for _, failure := range []string{"canceled context", "source unreachable"} {
 		t.Run(failure, func(t *testing.T) {
 			source, _ := createTestRepo(t, []commitForRepo{
 				{Dir: "targets", Filename: "task.yaml", Content: "must-not-be-returned"},
@@ -188,10 +198,15 @@ func TestGetFileContent_SymlinkObjectFailures(t *testing.T) {
 				cancel()
 				ctx = canceled
 			} else {
+				// Break both the already-configured "origin" (so the
+				// walk's lazy blob fetch fails) and repo.url itself (so
+				// the full-clone fallback it triggers has no genuine
+				// source left to recover from either).
 				missingRemote := "file://" + filepath.Join(t.TempDir(), "missing.git")
 				if _, err := repo.execGit(ctx, "remote", "set-url", "origin", missingRemote); err != nil {
 					t.Fatal(err)
 				}
+				repo.url = missingRemote
 			}
 			content, err := repo.getFileContent(ctx, "links/resource.yaml")
 			if err == nil || len(content) != 0 {
@@ -200,9 +215,102 @@ func TestGetFileContent_SymlinkObjectFailures(t *testing.T) {
 			if failure == "canceled context" && !errors.Is(err, context.Canceled) {
 				t.Fatalf("expected context cancellation, got %v", err)
 			}
-			if failure == "unavailable remote" && !strings.Contains(err.Error(), "git cat-file error") {
-				t.Fatalf("expected lazy blob-fetch failure, got %v", err)
+			if failure == "source unreachable" && !strings.Contains(err.Error(), "git clone error") {
+				t.Fatalf("expected the full-clone fallback's own failure to surface, got %v", err)
 			}
 		})
+	}
+}
+
+// TestGetFileContent_SymlinkResolution_RetriesBeforeFallback verifies
+// that a single transient failure of the walk's own git commands (a lazy
+// "git cat-file" blob fetch failing) is retried once -- the same
+// treatment every other filtered git operation in this package already
+// gets -- and does not reach the full-clone fallback at all once the
+// retry succeeds. This is the flaky-connection case: a one-off blip
+// should not force the expensive full clone this PR exists to avoid.
+func TestGetFileContent_SymlinkResolution_RetriesBeforeFallback(t *testing.T) {
+	source, _ := createTestRepo(t, []commitForRepo{
+		{Dir: "targets", Filename: "task.yaml", Content: "chain-result"},
+	})
+	symlinkAndCommit(t, source, "links/resource.yaml", "../targets/task.yaml")
+	repo := cloneSymlinkFixture(t, source, true)
+
+	cloneInvocations := 0
+	catFileCalls := 0
+	repo.executor = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		if slices.Contains(args, "clone") {
+			cloneInvocations++
+		}
+		if slices.Contains(args, "cat-file") {
+			catFileCalls++
+			if catFileCalls == 1 {
+				// Only the very first lazy blob fetch fails. The retry
+				// is a fresh walk from scratch, so its own two cat-file
+				// calls (the symlink target, then the final blob) must
+				// both be allowed to succeed.
+				return exec.CommandContext(ctx, "false")
+			}
+		}
+		return exec.CommandContext(ctx, name, args...)
+	}
+
+	content, err := repo.getFileContent(t.Context(), "links/resource.yaml")
+	if err != nil || string(content) != "chain-result" {
+		t.Fatalf("expected the retried walk to succeed, got %q, %v", content, err)
+	}
+	if !repo.partial {
+		t.Fatal("expected repo.partial to remain true -- the retry should have avoided any fallback")
+	}
+	if cloneInvocations != 0 {
+		t.Fatalf("expected no fallback clone, got %d clone invocations", cloneInvocations)
+	}
+	if catFileCalls != 3 {
+		t.Fatalf("expected 3 cat-file calls (1 failed + 2 from the successful retry), got %d", catFileCalls)
+	}
+}
+
+// TestGetFileContent_SymlinkResolution_FallbackOnPersistentFailure
+// verifies that once the walk's own git commands exhaust their retry --
+// both attempts' lazy "git cat-file" blob fetches failing, as from an
+// origin that stops serving blobs after the initial partial clone
+// already succeeded -- getFileContent falls back to the existing
+// full-clone path, pinned to the commit this partial clone already has
+// checked out, rather than propagating the failure. This is the same
+// fallback guarantee every other filtered git operation in this package
+// already gives; see TestGetFileContent_SymlinkObjectFailures for the
+// case where the fallback itself has nothing left to recover from.
+func TestGetFileContent_SymlinkResolution_FallbackOnPersistentFailure(t *testing.T) {
+	source, _ := createTestRepo(t, []commitForRepo{
+		{Dir: "targets", Filename: "task.yaml", Content: "chain-result"},
+	})
+	symlinkAndCommit(t, source, "links/resource.yaml", "../targets/task.yaml")
+	repo := cloneSymlinkFixture(t, source, true)
+
+	cloneInvocations := 0
+	catFileCalls := 0
+	repo.executor = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		if slices.Contains(args, "clone") {
+			cloneInvocations++
+		}
+		if slices.Contains(args, "cat-file") {
+			catFileCalls++
+			return exec.CommandContext(ctx, "false")
+		}
+		return exec.CommandContext(ctx, name, args...)
+	}
+
+	content, err := repo.getFileContent(t.Context(), "links/resource.yaml")
+	if err != nil || string(content) != "chain-result" {
+		t.Fatalf("expected the full-clone fallback to recover, got %q, %v", content, err)
+	}
+	if repo.partial {
+		t.Fatal("expected repo.partial to be false after falling back to a full clone")
+	}
+	if catFileCalls != filteredOperationAttempts {
+		t.Fatalf("expected exactly %d failed cat-file calls before falling back, got %d", filteredOperationAttempts, catFileCalls)
+	}
+	if cloneInvocations != 1 {
+		t.Fatalf("expected exactly 1 fallback clone invocation, got %d", cloneInvocations)
 	}
 }
