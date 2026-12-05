@@ -73,6 +73,8 @@ of execution as part of your continuous integration flow. Each `Task` in a `Pipe
 executes as a `Pod` on your Kubernetes cluster. You can configure various execution
 conditions to fit your business needs.
 
+For a comparison with standalone `Tasks` and reusable `StepActions`, see [When to use Tasks, Pipelines, and StepActions](explanation/when-to-use-what.md).
+
 ## Configuring a `Pipeline`
 
 A `Pipeline` definition supports the following fields:

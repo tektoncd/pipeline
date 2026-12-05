@@ -54,6 +54,8 @@ of execution as part of your continuous integration flow. A `Task` executes as a
 Pod on your Kubernetes cluster. A `Task` is available within a specific namespace,
 while a cluster resolver can be used to access Tasks across the entire cluster.
 
+For a comparison with `Pipelines` and `StepActions`, see [When to use Tasks, Pipelines, and StepActions](explanation/when-to-use-what.md).
+
 **Note:** The cluster resolver is the recommended way to access Tasks across the cluster. ClusterTasks are deprecated.
 
 A `Task` declaration includes the following elements:
