@@ -54,7 +54,7 @@ jobs:
           echo "latest_sha=${latest_sha}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Kind cluster
-        uses: chainguard-dev/actions/setup-kind@d496b2ab65497cac13d77ccd5038b8aae7e8c43b  # v1.8.2
+        uses: chainguard-dev/actions/setup-kind@c66754a60e304cf975e46082140547262fbe76f4  # v1.8.4
         with:
           k8s-version: ${{ env.KUBERNETES_VERSION }}
 
