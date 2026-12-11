@@ -2413,6 +2413,103 @@ func TestMakeRunStatus_OnError(t *testing.T) {
 	}
 }
 
+func TestMakeTaskRunStatus_GenericInitializedPending(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("surface-pod-events=%t", enabled), func(t *testing.T) {
+			ctx := config.ToContext(t.Context(), &config.Config{
+				FeatureFlags: &config.FeatureFlags{EnableSurfacePodEvents: enabled},
+			})
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "task-pod", Namespace: "ns"},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "step-main"}}},
+				Status: corev1.PodStatus{
+					Phase: corev1.PodPending,
+					ContainerStatuses: []corev1.ContainerStatus{{
+						Name: "step-main", State: corev1.ContainerState{
+							Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"},
+						},
+					}},
+				},
+			}
+			client := fakek8s.NewSimpleClientset()
+			previous, err := MakeTaskRunStatus(ctx, logging.FromContext(ctx), v1.TaskRun{}, pod, client, &v1.TaskSpec{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, condition := range []corev1.PodCondition{
+				{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionFalse},
+				{Type: corev1.PodInitialized, Status: corev1.ConditionFalse},
+				{Type: corev1.PodInitialized, Status: corev1.ConditionFalse, Reason: "ContainersNotInitialized",
+					Message: "containers with incomplete status: [prepare place-scripts]"},
+				{Type: corev1.PodInitialized, Status: corev1.ConditionFalse, Reason: "ContainersNotInitialized",
+					Message: "containers with incomplete status: [place-scripts]"},
+			} {
+				pod.Status.Conditions = []corev1.PodCondition{condition}
+				current, err := MakeTaskRunStatus(ctx, logging.FromContext(ctx),
+					v1.TaskRun{Status: *previous.DeepCopy()}, pod, client, &v1.TaskSpec{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if d := cmp.Diff(previous, current, ignoreVolatileTime); d != "" {
+					t.Errorf("neutral condition %+v changed Pending status (-want +got):\n%s", condition, d)
+				}
+				previous = current
+			}
+			neutral := pod.Status.Conditions[0]
+			for _, condition := range []corev1.PodCondition{
+				{Type: corev1.PodReady, Status: corev1.ConditionFalse, Reason: "ContainersNotReady",
+					Message: "containers with unready status: [step-main]"},
+				{Type: corev1.ContainersReady, Status: corev1.ConditionFalse, Reason: "ContainersNotReady",
+					Message: "containers with unready status: [step-main]"},
+				{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable",
+					Message: "no matching nodes"},
+				{Type: corev1.PodInitialized, Status: corev1.ConditionFalse, Reason: "FailedMount",
+					Message: "volume not mounted"},
+				{Type: corev1.PodInitialized, Status: corev1.ConditionFalse, Reason: "ContainersNotInitialized",
+					Message: "init blocked by policy"},
+				{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionFalse,
+					Reason: "NetworkSetupFailed", Message: "network setup failed"},
+			} {
+				pod.Status.Conditions = []corev1.PodCondition{neutral, condition}
+				got, err := MakeTaskRunStatus(ctx, logging.FromContext(ctx),
+					v1.TaskRun{Status: *previous.DeepCopy()}, pod, client, &v1.TaskSpec{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if message := got.GetCondition(apis.ConditionSucceeded).Message; !strings.Contains(message, condition.Message) {
+					t.Errorf("condition %+v hidden: %q", condition, message)
+				}
+			}
+			pod.Status.Conditions = []corev1.PodCondition{neutral}
+			pod.Status.ContainerStatuses[0].State.Waiting = &corev1.ContainerStateWaiting{
+				Reason: "ErrImagePull", Message: "image unavailable",
+			}
+			got, err := MakeTaskRunStatus(ctx, logging.FromContext(ctx),
+				v1.TaskRun{Status: *previous.DeepCopy()}, pod, client, &v1.TaskSpec{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if condition := got.GetCondition(apis.ConditionSucceeded); condition.Reason != ReasonPullImageFailed || !strings.Contains(condition.Message, "image unavailable") {
+				t.Errorf("image diagnosis hidden: %+v", condition)
+			}
+			pod.Status.Phase = corev1.PodFailed
+			pod.Status.InitContainerStatuses = []corev1.ContainerStatus{{
+				Name: "prepare", State: corev1.ContainerState{
+					Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"},
+				},
+			}}
+			got, err = MakeTaskRunStatus(ctx, logging.FromContext(ctx),
+				v1.TaskRun{Status: *previous.DeepCopy()}, pod, client, &v1.TaskSpec{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if condition := got.GetCondition(apis.ConditionSucceeded); condition.Reason != v1.TaskRunReasonInitContainerFailed.String() || !strings.Contains(condition.Message, `"prepare" exited with code 1`) {
+				t.Errorf("helper failure hidden: %+v", condition)
+			}
+		})
+	}
+}
+
 func TestMakeTaskRunStatus_SidecarNotCompleted(t *testing.T) {
 	for _, c := range []struct {
 		desc      string
