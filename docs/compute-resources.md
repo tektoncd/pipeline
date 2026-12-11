@@ -62,9 +62,10 @@ Each of these details is explained in more depth below.
 Some points to note:
 
 - Task-level resource requests and limits do not apply to sidecars which can be configured separately.
-- If only limits are configured in task-level, it will be applied as the task-level requests.
-- Resource requirements configured in `Step` or `StepTemplate` of the referenced `Task` will be overridden by the task-level requirements.
-- `TaskRun` configured with both `StepOverrides` and task-level requirements will be rejected.
+- Unless [pod-level](#pod-level-compute-resources) resources are used:
+  - If only limits are configured in task-level, it will be applied as the task-level requests.
+  - Resource requirements configured in `Step` or `StepTemplate` of the referenced `Task` will be overridden by the task-level requirements.
+  - `TaskRun` configured with both `StepOverrides` and task-level requirements will be rejected.
 
 ### Configure Task-level Compute Resources
 
@@ -113,6 +114,29 @@ spec:
       computeResources:
         requests:
           cpu: 2
+```
+
+### Pod-level Compute Resources
+
+By default, task-level requests are divided evenly across the `Steps`. Setting `computeResources.podLevel: true`
+instead passes the requirements through to [`Pod.spec.resources`](https://kubernetes.io/docs/tasks/configure-pod-container/assign-pod-level-resources/),
+so the running `Step` can use the whole budget, and `Step` resource requirements are left unchanged.
+It can therefore be combined with `stepSpecs` resources.
+This requires the Kubernetes `PodLevelResources` feature (beta and enabled by default from Kubernetes 1.34).
+Only `cpu`, `memory` and `hugepages-*` are supported at pod level; Kubernetes rejects the Pod otherwise.
+Use `stepSpecs` for other resources such as `ephemeral-storage`.
+Kubernetes validates the pod-level values and rejects the Pod if they are lower than the containers' aggregate
+requests or limits, e.g. from `Steps`, sidecars or [LimitRange](#limitrange-support) defaults.
+A `LimitRange` default limit still applies to each container without a limit, so `Steps` need their own limits
+(e.g. via `stepSpecs`) to use more than that default.
+
+```yaml
+kind: TaskRun
+spec:
+  computeResources:
+    podLevel: true
+    requests:
+      memory: 4Gi
 ```
 
 ### Configure Resource Requirements with Sidecar

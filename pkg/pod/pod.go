@@ -210,8 +210,13 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 	if err != nil {
 		return nil, err
 	}
-	if taskRun.Spec.ComputeResources != nil {
-		tasklevel.ApplyTaskLevelComputeResources(steps, taskRun.Spec.ComputeResources)
+	var podResources *corev1.ResourceRequirements
+	if cr := taskRun.Spec.ComputeResources; cr != nil {
+		if cr.PodLevel {
+			podResources = &corev1.ResourceRequirements{Requests: cr.Requests.DeepCopy(), Limits: cr.Limits.DeepCopy()}
+		} else {
+			tasklevel.ApplyTaskLevelComputeResources(steps, &cr.ResourceRequirements)
+		}
 	}
 
 	securityContextConfig := SecurityContextConfig{
@@ -559,6 +564,7 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 			ImagePullSecrets:             podTemplate.ImagePullSecrets,
 			HostAliases:                  podTemplate.HostAliases,
 			TopologySpreadConstraints:    podTemplate.TopologySpreadConstraints,
+			Resources:                    podResources,
 			ActiveDeadlineSeconds:        &activeDeadlineSeconds, // Set ActiveDeadlineSeconds to mark the pod as "terminating" (like a Job)
 		},
 	}

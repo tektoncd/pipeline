@@ -1093,9 +1093,9 @@ func TestPipelineRunSpec_Invalidate(t *testing.T) {
 							Requests: corev1.ResourceList{corev1.ResourceMemory: corev1resources.MustParse("1Gi")},
 						}},
 					},
-					ComputeResources: &corev1.ResourceRequirements{
+					ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 						Requests: corev1.ResourceList{corev1.ResourceMemory: corev1resources.MustParse("2Gi")},
-					},
+					}},
 				},
 			},
 		},
@@ -1111,9 +1111,9 @@ func TestPipelineRunSpec_Invalidate(t *testing.T) {
 			TaskRunSpecs: []v1.PipelineTaskRunSpec{
 				{
 					PipelineTaskName: "bar",
-					ComputeResources: &corev1.ResourceRequirements{
+					ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 						Requests: corev1.ResourceList{corev1.ResourceMemory: corev1resources.MustParse("2Gi")},
-					},
+					}},
 				},
 			},
 		},
@@ -1161,9 +1161,9 @@ func TestPipelineRunSpec_Validate(t *testing.T) {
 				StepSpecs: []v1.TaskRunStepSpec{{
 					Name: "stepSpecs",
 				}},
-				ComputeResources: &corev1.ResourceRequirements{
+				ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{corev1.ResourceMemory: corev1resources.MustParse("2Gi")},
-				},
+				}},
 			}},
 		},
 		withContext: cfgtesting.EnableBetaAPIFields,
@@ -1176,9 +1176,9 @@ func TestPipelineRunSpec_Validate(t *testing.T) {
 				StepSpecs: []v1.TaskRunStepSpec{{
 					Name: "stepSpecs",
 				}},
-				ComputeResources: &corev1.ResourceRequirements{
+				ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{corev1.ResourceMemory: corev1resources.MustParse("2Gi")},
-				},
+				}},
 				SidecarSpecs: []v1.TaskRunSidecarSpec{{
 					Name: "sidecar",
 					ComputeResources: corev1.ResourceRequirements{

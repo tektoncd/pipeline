@@ -250,11 +250,11 @@ func TestTaskRunConversion(t *testing.T) {
 							Requests: corev1.ResourceList{corev1.ResourceMemory: corev1resources.MustParse("1Gi")},
 						}},
 					},
-					ComputeResources: &corev1.ResourceRequirements{
+					ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 						Requests: corev1.ResourceList{
 							corev1.ResourceMemory: corev1resources.MustParse("1Gi"),
 						},
-					},
+					}},
 				},
 				Status: v1beta1.TaskRunStatus{
 					Status: duckv1.Status{
