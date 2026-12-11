@@ -1058,7 +1058,9 @@ func (c *Reconciler) reconcile(ctx context.Context, tr *v1.TaskRun, rtr *resourc
 			// Prevent the Pod status renderer from carrying it forward while a
 			// current-UID lookup is pending, exhausted, or being re-established.
 			if condition != nil && podconvert.IsLastObservedPodWarning(condition.Message) {
-				condition.Message = ""
+				cleared := *condition
+				cleared.Message = ""
+				tr.Status.SetCondition(&cleared)
 			}
 			lookupPodEvents = c.beginPodEventLookup(tr, pod)
 			lookupAttempted = lookupPodEvents

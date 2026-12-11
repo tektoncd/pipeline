@@ -4209,6 +4209,62 @@ func TestUpdateIncompleteTaskRunStatusSurfacePodEventsPriorityAndRetention(t *te
 			t.Errorf("replacement message = %q, want %q", got, want)
 		}
 	})
+
+	t.Run("MakeTaskRunStatus retains previous warning when event lookup is skipped across readiness and neutral pending pods", func(t *testing.T) {
+		skipLookupCtx := WithPodEventLookup(ctx, false)
+		for _, tc := range []struct {
+			name string
+			pod  func() *corev1.Pod
+		}{
+			{
+				name: "neutral pending conditions",
+				pod:  genericPod,
+			},
+			{
+				name: "stock readiness conditions",
+				pod: func() *corev1.Pod {
+					pod := genericPod()
+					pod.Status.Conditions = []corev1.PodCondition{
+						{Type: corev1.PodReady, Status: corev1.ConditionFalse, Reason: containersNotReadyReason, Message: "containers with unready status: [step-main]"},
+						{Type: corev1.ContainersReady, Status: corev1.ConditionFalse, Reason: containersNotReadyReason, Message: "containers with unready status: [step-main]"},
+					}
+					return pod
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				kubeclient := fakek8s.NewSimpleClientset()
+				tr := v1.TaskRun{}
+				tr.Status.SetCondition(&apis.Condition{
+					Type:    apis.ConditionSucceeded,
+					Status:  corev1.ConditionUnknown,
+					Reason:  ReasonPodPending,
+					Message: "Last observed Pod warning: FailedMount: secret missing",
+				})
+				status, err := MakeTaskRunStatus(skipLookupCtx, logging.FromContext(t.Context()), tr, tc.pod(), kubeclient, &v1.TaskSpec{})
+				if err != nil {
+					t.Fatalf("MakeTaskRunStatus() = %v", err)
+				}
+				if got := len(kubeclient.Actions()); got != 0 {
+					t.Errorf("event list calls = %d, want 0", got)
+				}
+				if got, want := status.GetCondition(apis.ConditionSucceeded).Message, "Last observed Pod warning: FailedMount: secret missing"; got != want {
+					t.Errorf("retained message = %q, want %q", got, want)
+				}
+
+				usefulPod := tc.pod()
+				usefulPod.Status.Message = "pod-level diagnosis"
+				tr.Status = status
+				status, err = MakeTaskRunStatus(skipLookupCtx, logging.FromContext(t.Context()), tr, usefulPod, kubeclient, &v1.TaskSpec{})
+				if err != nil {
+					t.Fatalf("MakeTaskRunStatus(useful) = %v", err)
+				}
+				if got, want := status.GetCondition(apis.ConditionSucceeded).Message, "pod-level diagnosis"; got != want {
+					t.Errorf("replacement message = %q, want %q", got, want)
+				}
+			})
+		}
+	})
 }
 
 func Test_getFailureInfo(t *testing.T) {

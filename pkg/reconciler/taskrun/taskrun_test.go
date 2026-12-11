@@ -9430,6 +9430,126 @@ status:
 	}
 }
 
+func TestReconcile_SurfacePodEvents_RetainsWarningAcrossPendingReconciles(t *testing.T) {
+	const wantWarning = "Last observed Pod warning: FailedMount: secret missing"
+	for _, tc := range []struct {
+		name       string
+		conditions []corev1.PodCondition
+	}{
+		{name: "neutral initialization conditions"},
+		{
+			name: "stock readiness conditions",
+			conditions: []corev1.PodCondition{
+				{Type: corev1.PodReady, Status: corev1.ConditionFalse, Reason: "ContainersNotReady", Message: "containers with unready status: [step-simple-step]"},
+				{Type: corev1.ContainersReady, Status: corev1.ConditionFalse, Reason: "ContainersNotReady", Message: "containers with unready status: [step-simple-step]"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskRun := parse.MustParseV1TaskRun(t, `
+metadata:
+  name: retain-pod-events
+  namespace: foo
+  uid: retain-taskrun-uid
+spec:
+  taskRef:
+    name: test-task
+status:
+  podName: retain-pod
+`)
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: taskRun.Status.PodName, Namespace: taskRun.Namespace, UID: types.UID("retain-pod")},
+				Status: corev1.PodStatus{
+					Phase:      corev1.PodPending,
+					Conditions: tc.conditions,
+					ContainerStatuses: []corev1.ContainerStatus{{
+						Name:  "step-simple-step",
+						State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+					}},
+				},
+			}
+			event := &corev1.Event{
+				ObjectMeta:     metav1.ObjectMeta{Name: "warning", Namespace: taskRun.Namespace},
+				InvolvedObject: corev1.ObjectReference{UID: pod.UID},
+				Type:           corev1.EventTypeWarning,
+				Reason:         "FailedMount",
+				Message:        "secret missing",
+			}
+			d := test.Data{
+				TaskRuns: []*v1.TaskRun{taskRun},
+				Tasks:    []*v1.Task{simpleTask},
+				Pods:     []*corev1.Pod{pod},
+				ConfigMaps: []*corev1.ConfigMap{{
+					ObjectMeta: metav1.ObjectMeta{Namespace: system.Namespace(), Name: config.GetFeatureFlagsConfigName()},
+					Data:       map[string]string{config.SurfacePodEvents: "true"},
+				}},
+			}
+			testAssets, cancel := getTaskRunController(t, d)
+			defer cancel()
+			if _, err := testAssets.Clients.Kube.CoreV1().Events(taskRun.Namespace).Create(testAssets.Ctx, event, metav1.CreateOptions{}); err != nil {
+				t.Fatalf("creating Pod Event: %v", err)
+			}
+
+			var eventLists int
+			testAssets.Clients.Kube.PrependReactor("list", "events", func(action ktesting.Action) (bool, runtime.Object, error) {
+				eventLists++
+				return false, nil, nil
+			})
+
+			if err := testAssets.Controller.Reconciler.Reconcile(testAssets.Ctx, getRunName(taskRun)); err == nil {
+				t.Fatal("first Reconcile() = nil, want the normal TaskRun timeout requeue")
+			}
+			updated, err := testAssets.Clients.Pipeline.TektonV1().TaskRuns(taskRun.Namespace).Get(testAssets.Ctx, taskRun.Name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("getting TaskRun after first reconcile: %v", err)
+			}
+			if got := updated.Status.GetCondition(apis.ConditionSucceeded).Message; got != wantWarning {
+				t.Fatalf("first reconcile message = %q, want %q", got, wantWarning)
+			}
+			if err := testAssets.Informers.TaskRun.Informer().GetIndexer().Update(updated); err != nil {
+				t.Fatalf("updating TaskRun informer: %v", err)
+			}
+
+			if err := testAssets.Controller.Reconciler.Reconcile(testAssets.Ctx, getRunName(taskRun)); err == nil {
+				t.Fatal("second Reconcile() = nil, want the normal TaskRun timeout requeue")
+			}
+			updated, err = testAssets.Clients.Pipeline.TektonV1().TaskRuns(taskRun.Namespace).Get(testAssets.Ctx, taskRun.Name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("getting TaskRun after second reconcile: %v", err)
+			}
+			if got := updated.Status.GetCondition(apis.ConditionSucceeded).Message; got != wantWarning {
+				t.Fatalf("second reconcile message = %q, want %q", got, wantWarning)
+			}
+			if eventLists != 1 {
+				t.Fatalf("Event List calls = %d, want 1 across both reconciles", eventLists)
+			}
+
+			podWithDiag := pod.DeepCopy()
+			podWithDiag.Status.Message = "pod scheduling diagnostic"
+			if _, err := testAssets.Clients.Kube.CoreV1().Pods(taskRun.Namespace).UpdateStatus(testAssets.Ctx, podWithDiag, metav1.UpdateOptions{}); err != nil {
+				t.Fatalf("updating Pod status: %v", err)
+			}
+			if err := testAssets.Informers.Pod.Informer().GetIndexer().Update(podWithDiag); err != nil {
+				t.Fatalf("updating Pod informer: %v", err)
+			}
+			if err := testAssets.Informers.TaskRun.Informer().GetIndexer().Update(updated); err != nil {
+				t.Fatalf("updating TaskRun informer: %v", err)
+			}
+
+			if err := testAssets.Controller.Reconciler.Reconcile(testAssets.Ctx, getRunName(taskRun)); err == nil {
+				t.Fatal("third Reconcile() = nil, want the normal TaskRun timeout requeue")
+			}
+			updated, err = testAssets.Clients.Pipeline.TektonV1().TaskRuns(taskRun.Namespace).Get(testAssets.Ctx, taskRun.Name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("getting TaskRun after third reconcile: %v", err)
+			}
+			if got := updated.Status.GetCondition(apis.ConditionSucceeded).Message; got != "pod scheduling diagnostic" {
+				t.Fatalf("third reconcile message = %q, want useful diagnosis replacement", got)
+			}
+		})
+	}
+}
+
 func TestAppendPreviousConditionContext(t *testing.T) {
 	tests := []struct {
 		name             string

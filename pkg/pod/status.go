@@ -121,6 +121,10 @@ func SidecarsReady(podStatus corev1.PodStatus) bool {
 // MakeTaskRunStatus returns a TaskRunStatus based on the Pod's status.
 func MakeTaskRunStatus(ctx context.Context, logger *zap.SugaredLogger, tr v1.TaskRun, pod *corev1.Pod, kubeclient kubernetes.Interface, ts *v1.TaskSpec) (v1.TaskRunStatus, error) {
 	trs := &tr.Status
+	var previousWarning string
+	if prevCond := trs.GetCondition(apis.ConditionSucceeded); prevCond != nil && prevCond.Status == corev1.ConditionUnknown && IsLastObservedPodWarning(prevCond.Message) {
+		previousWarning = prevCond.Message
+	}
 	if trs.GetCondition(apis.ConditionSucceeded) == nil || trs.GetCondition(apis.ConditionSucceeded).Status == corev1.ConditionUnknown {
 		// If the taskRunStatus doesn't exist yet, it's because we just started running
 		markStatusRunning(trs, v1.TaskRunReasonRunning.String(), "Not all Steps in the Task have finished executing")
@@ -145,7 +149,7 @@ func MakeTaskRunStatus(ctx context.Context, logger *zap.SugaredLogger, tr v1.Tas
 			updateCompletedTaskRunStatus(logger, trs, pod, "")
 		}
 	} else {
-		updateIncompleteTaskRunStatus(ctx, trs, pod, kubeclient)
+		updateIncompleteTaskRunStatusWithWarning(ctx, trs, pod, kubeclient, previousWarning)
 	}
 
 	trs.PodName = pod.Name
@@ -599,6 +603,14 @@ func updateCompletedTaskRunStatus(logger *zap.SugaredLogger, trs *v1.TaskRunStat
 }
 
 func updateIncompleteTaskRunStatus(ctx context.Context, trs *v1.TaskRunStatus, pod *corev1.Pod, kubeclient kubernetes.Interface) {
+	var previousWarning string
+	if prev := trs.GetCondition(apis.ConditionSucceeded); prev != nil && IsLastObservedPodWarning(prev.Message) {
+		previousWarning = prev.Message
+	}
+	updateIncompleteTaskRunStatusWithWarning(ctx, trs, pod, kubeclient, previousWarning)
+}
+
+func updateIncompleteTaskRunStatusWithWarning(ctx context.Context, trs *v1.TaskRunStatus, pod *corev1.Pod, kubeclient kubernetes.Interface, previousWarning string) {
 	switch pod.Status.Phase {
 	case corev1.PodRunning:
 		markStatusRunning(trs, v1.TaskRunReasonRunning.String(), "Not all Steps in the Task have finished executing")
@@ -618,6 +630,7 @@ func updateIncompleteTaskRunStatus(ctx context.Context, trs *v1.TaskRunStatus, p
 				if diagnostic, useful := currentPodDiagnostic(pod); useful {
 					msg = diagnostic
 				} else if isGenericPending(pod) {
+					eventFound := false
 					if podEventLookupEnabled(ctx) {
 						eventReason, eventMsg := latestWarningEvent(ctx, kubeclient, pod)
 						if eventReason != "" || eventMsg != "" {
@@ -625,10 +638,11 @@ func updateIncompleteTaskRunStatus(ctx context.Context, trs *v1.TaskRunStatus, p
 							if eventMsg != "" {
 								msg += ": " + eventMsg
 							}
+							eventFound = true
 						}
 					}
-					if previous := trs.GetCondition(apis.ConditionSucceeded); msg == ReasonPodPending && previous != nil && IsLastObservedPodWarning(previous.Message) {
-						msg = previous.Message
+					if !eventFound && previousWarning != "" {
+						msg = previousWarning
 					}
 				}
 			}
