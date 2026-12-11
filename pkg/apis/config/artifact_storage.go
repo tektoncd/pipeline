@@ -55,16 +55,6 @@ const (
 	// message. At 1024 raw bytes the base64 encoding is 1368 bytes
 	// which, with JSON framing, fits safely within that limit.
 	MaxInlineThreshold = 1024
-
-	// PodInlineBudget is the maximum total raw bytes of inline artifact
-	// content across all steps in a Pod.
-	PodInlineBudget = 2048
-
-	// InlineBudgetFile is the well-known path where the entrypoint
-	// persists cumulative inline consumption across steps. This must
-	// be on a volume shared and writable by all step containers;
-	// /tekton/artifacts is an emptyDir mounted in every step.
-	InlineBudgetFile = "/tekton/artifacts/.inline-budget"
 )
 
 // ArtifactStorage holds configuration for OCI-based artifact storage.

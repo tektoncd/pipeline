@@ -24,8 +24,10 @@ import (
 	"strings"
 
 	"github.com/tektoncd/pipeline/pkg/apis/config"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 	"knative.dev/pkg/apis"
 	kubeclient "knative.dev/pkg/client/injection/kube/client"
@@ -34,26 +36,13 @@ import (
 // stepArtifactValuePattern matches $(steps.<step>.artifacts.<name>)
 var stepArtifactValuePattern = regexp.MustCompile(`^\$\(steps\.([^.]+)\.artifacts\.([^.)]+)\)$`)
 
-var artifactNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
-
-// validateArtifactName validates whether the name is safe to use.
-// It rejects empty names, path traversal sequences, path separators,
-// and names that don't match the allowed character set.
 func validateArtifactName(name, fieldPath string) *apis.FieldError {
 	if name == "" {
 		return apis.ErrMissingField(fieldPath)
 	}
-	if strings.Contains(name, "/") || strings.Contains(name, "\\") {
+	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
 		return apis.ErrInvalidValue(
-			fmt.Sprintf("artifact name %q must not contain path separators", name), fieldPath)
-	}
-	if name == "." || name == ".." || strings.Contains(name, "..") {
-		return apis.ErrInvalidValue(
-			fmt.Sprintf("artifact name %q must not contain path traversal sequences", name), fieldPath)
-	}
-	if !artifactNamePattern.MatchString(name) {
-		return apis.ErrInvalidValue(
-			fmt.Sprintf("artifact name %q must start with an alphanumeric character and contain only alphanumerics, hyphens, underscores, or dots", name), fieldPath)
+			fmt.Sprintf("invalid artifact name %q: %s", name, strings.Join(errs, "; ")), fieldPath)
 	}
 	return nil
 }
@@ -76,8 +65,14 @@ func resolveArtifactStorageForValidation(ctx context.Context, namespace string, 
 	var nsOverrides map[string]string
 	if kc, ok := ctx.Value(kubeclient.Key{}).(kubernetes.Interface); ok && kc != nil && namespace != "" {
 		cm, err := kc.CoreV1().ConfigMaps(namespace).Get(ctx, config.ArtifactStorageConfigName, metav1.GetOptions{})
-		if err == nil {
+		switch {
+		case err == nil:
 			nsOverrides = cm.Data
+		case apierrors.IsNotFound(err):
+			// No namespace-level ConfigMap; fall back to cluster settings.
+		default:
+			return ctx, apis.ErrGeneric(
+				fmt.Sprintf("failed to look up namespace config %s/%s: %v", namespace, config.ArtifactStorageConfigName, err), "")
 		}
 	}
 
@@ -281,6 +276,7 @@ func ValidatePipelineTaskArtifactBindings(ctx context.Context, bindings *Pipelin
 	}
 
 	errs = errs.Also(validateArtifactStorageConfig(ctx))
+
 	for i, binding := range bindings.Inputs {
 		if err := validateArtifactName(binding.Name, fmt.Sprintf("inputs[%d].name", i)); err != nil {
 			errs = errs.Also(err)
@@ -306,12 +302,27 @@ func ValidatePipelineTaskArtifactBindings(ctx context.Context, bindings *Pipelin
 	return errs
 }
 
+// contentStorageAvailable returns true when content artifact storage is
+// configured — either OCI backend enabled or inline threshold set.
+func contentStorageAvailable(ctx context.Context) bool {
+	storageCfg := config.FromContextOrDefaults(ctx).ArtifactStorage
+	return storageCfg != nil && (storageCfg.Enabled || storageCfg.InlineThreshold > 0)
+}
+
+// allPipelineTasks combines tasks and finally lists into a single slice.
+func allPipelineTasks(tasks, finally []PipelineTask) []PipelineTask {
+	all := make([]PipelineTask, 0, len(tasks)+len(finally))
+	all = append(all, tasks...)
+	all = append(all, finally...)
+	return all
+}
+
 // validatePipelineArtifacts validates Pipeline.spec.artifacts declarations.
 func validatePipelineArtifacts(ctx context.Context, artifacts *PipelineArtifactDeclarations, tasks []PipelineTask, finally []PipelineTask) (errs *apis.FieldError) {
 	if artifacts == nil {
 		return nil
 	}
-	if cfg := config.FromContextOrDefaults(ctx); cfg == nil || !cfg.FeatureFlags.EnableArtifacts {
+	if cfg := config.FromContextOrDefaults(ctx); cfg == nil || cfg.FeatureFlags == nil || !cfg.FeatureFlags.EnableArtifacts {
 		return apis.ErrGeneric(fmt.Sprintf("feature flag %s should be set to true to use artifacts feature", config.EnableArtifacts), "")
 	}
 	inputNames := sets.NewString()
@@ -346,6 +357,13 @@ func validatePipelineArtifacts(ctx context.Context, artifacts *PipelineArtifactD
 	pipelineTaskNames := getPipelineTasksNames(tasks)
 	pipelineFinallyTaskNames := getPipelineTasksNames(finally)
 
+	// Build a lookup of output artifact types from inline TaskSpecs so the
+	// storage check can distinguish content outputs (need storage) from
+	// reference outputs (never need storage). TaskRef outputs cannot be
+	// resolved at admission time — the check is skipped for those.
+	storageAvailable := contentStorageAvailable(ctx)
+	outputTypes := artifactOutputTypeLookup(tasks, finally)
+
 	outputNames := sets.NewString()
 	for idx, out := range artifacts.Outputs {
 		if err := validateArtifactName(out.Name, fmt.Sprintf("artifacts.outputs[%d].name", idx)); err != nil {
@@ -355,6 +373,15 @@ func validatePipelineArtifacts(ctx context.Context, artifacts *PipelineArtifactD
 			errs = errs.Also(apis.ErrMultipleOneOf("name").ViaFieldIndex(PipelineTaskOutputs, idx).ViaField("artifacts"))
 		}
 		outputNames.Insert(out.Name)
+
+		if out.From != "" && !storageAvailable {
+			if isContentOutput(out.From, outputTypes) {
+				errs = errs.Also(apis.ErrGeneric(
+					fmt.Sprintf("pipeline binds content artifact %q but content storage is disabled; set %q in ConfigMap %q or configure an inline-threshold",
+						out.Name, "enabled", config.ArtifactStorageConfigName),
+					fmt.Sprintf("artifacts.outputs[%d].from", idx)))
+			}
+		}
 
 		if out.From == "" {
 			errs = errs.Also(apis.ErrMissingField("from").ViaFieldIndex(PipelineTaskOutputs, idx).ViaField("artifacts"))
@@ -380,10 +407,7 @@ func validatePipelineArtifacts(ctx context.Context, artifacts *PipelineArtifactD
 		}
 	}
 
-	allTasks := make([]PipelineTask, 0, len(tasks)+len(finally))
-	allTasks = append(allTasks, tasks...)
-	allTasks = append(allTasks, finally...)
-	for _, pt := range allTasks {
+	for _, pt := range allPipelineTasks(tasks, finally) {
 		if pt.Artifacts == nil {
 			continue
 		}
@@ -400,4 +424,77 @@ func validatePipelineArtifacts(ctx context.Context, artifacts *PipelineArtifactD
 	}
 
 	return errs
+}
+
+// validateTaskArtifactBindingStorage checks that task-level artifact bindings
+// referencing content outputs have content storage available. Called
+// unconditionally from pipeline validation — unlike validatePipelineArtifacts,
+// this does not depend on spec.artifacts being present.
+func validateTaskArtifactBindingStorage(ctx context.Context, tasks []PipelineTask, finally []PipelineTask) (errs *apis.FieldError) {
+	cfg := config.FromContextOrDefaults(ctx)
+	if cfg == nil || cfg.FeatureFlags == nil || !cfg.FeatureFlags.EnableArtifacts {
+		return nil
+	}
+	if contentStorageAvailable(ctx) {
+		return nil
+	}
+
+	outputTypes := artifactOutputTypeLookup(tasks, finally)
+
+	for _, pt := range allPipelineTasks(tasks, finally) {
+		if pt.Artifacts == nil {
+			continue
+		}
+		for i, binding := range pt.Artifacts.Inputs {
+			parts := strings.Split(binding.From, ".")
+			if len(parts) == 4 && parts[0] == PipelineTasks && parts[2] == PipelineTaskOutputs {
+				if isContentOutput(binding.From, outputTypes) {
+					errs = errs.Also(apis.ErrGeneric(
+						fmt.Sprintf("binding references content artifact %q but content storage is disabled; set %q in ConfigMap %q or configure an inline-threshold",
+							binding.Name, "enabled", config.ArtifactStorageConfigName),
+						fmt.Sprintf("inputs[%d].from", i)).ViaField("artifacts").ViaField(pt.Name))
+				}
+			}
+		}
+	}
+
+	return errs
+}
+
+// artifactOutputTypeLookup builds a map of "taskName.outputName" → ArtifactType
+// from inline TaskSpecs. TaskRef-based tasks are omitted (type unknown at
+// admission time).
+func artifactOutputTypeLookup(tasks, finally []PipelineTask) map[string]ArtifactType {
+	m := make(map[string]ArtifactType)
+	for _, list := range [][]PipelineTask{tasks, finally} {
+		for _, pt := range list {
+			if pt.TaskSpec == nil || pt.TaskSpec.Artifacts == nil {
+				continue
+			}
+			for _, out := range pt.TaskSpec.Artifacts.Outputs {
+				t := out.Type
+				if t == "" {
+					t = ArtifactTypeContent
+				}
+				m[pt.Name+"."+out.Name] = t
+			}
+		}
+	}
+	return m
+}
+
+// isContentOutput returns true if the binding's from reference points to a
+// content output. If the referenced output's type cannot be resolved (TaskRef),
+// it returns false to avoid a false rejection.
+func isContentOutput(from string, outputTypes map[string]ArtifactType) bool {
+	parts := strings.Split(from, ".")
+	if len(parts) != 4 {
+		return false
+	}
+	key := parts[1] + "." + parts[3]
+	t, ok := outputTypes[key]
+	if !ok {
+		return false
+	}
+	return t == ArtifactTypeContent
 }

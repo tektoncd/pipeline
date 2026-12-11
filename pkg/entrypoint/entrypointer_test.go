@@ -2397,3 +2397,339 @@ func TestWriteTerminationMessage_Compression(t *testing.T) {
 		})
 	}
 }
+
+func TestEntrypointer_DeclaredOutputNeverProduced(t *testing.T) {
+	tmpDir := t.TempDir()
+	stepDir := filepath.Join(tmpDir, "step-meta")
+	if err := os.MkdirAll(filepath.Join(stepDir, "results"), os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stepDir, "artifacts"), os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+	terminationFile, err := os.CreateTemp(tmpDir, "termination")
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminationPath := terminationFile.Name()
+	terminationFile.Close()
+
+	outputDir := filepath.Join(tmpDir, "artifact-output")
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	timeout := time.Duration(0)
+	err = Entrypointer{
+		Command:         []string{"echo", "done"},
+		Waiter:          &fakeWaiter{},
+		Runner:          &fakeRunner{},
+		PostWriter:      &fakePostWriter{},
+		TerminationPath: terminationPath,
+		StepMetadataDir: stepDir,
+		Timeout:         &timeout,
+		ArtifactOutputs: []ArtifactOutput{
+			{
+				Name: "missing-output",
+				Type: "content",
+				Path: outputDir,
+			},
+		},
+	}.Go()
+	if err != nil {
+		t.Fatalf("expected step to succeed (output skipped, not errored) but got: %v", err)
+	}
+}
+
+func TestEntrypointer_ReferenceOutputSkippedWhenFileAbsent(t *testing.T) {
+	tmpDir := t.TempDir()
+	stepDir := filepath.Join(tmpDir, "step-meta")
+	if err := os.MkdirAll(filepath.Join(stepDir, "results"), os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stepDir, "artifacts"), os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+	terminationFile, err := os.CreateTemp(tmpDir, "termination")
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminationPath := terminationFile.Name()
+	terminationFile.Close()
+
+	// The .uri file does NOT exist — simulates a preparation step running
+	// before the step that actually produces the reference artifact.
+	uriFile := filepath.Join(tmpDir, "outputs", "image.uri")
+	if err := os.MkdirAll(filepath.Dir(uriFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	timeout := time.Duration(0)
+	err = Entrypointer{
+		Command:         []string{"echo", "done"},
+		Waiter:          &fakeWaiter{},
+		Runner:          &fakeRunner{},
+		PostWriter:      &fakePostWriter{},
+		TerminationPath: terminationPath,
+		StepMetadataDir: stepDir,
+		Timeout:         &timeout,
+		ArtifactOutputs: []ArtifactOutput{
+			{
+				Name: "image",
+				Type: "reference",
+				Path: uriFile,
+			},
+		},
+	}.Go()
+	if err != nil {
+		t.Fatalf("expected step to succeed (reference output skipped when .uri file absent), got: %v", err)
+	}
+}
+
+func TestEntrypointer_ContentOutputOverwriteDetected(t *testing.T) {
+	tmpDir := t.TempDir()
+	stepDir := filepath.Join(tmpDir, "step-meta")
+	if err := os.MkdirAll(filepath.Join(stepDir, "results"), os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stepDir, "artifacts"), os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+	terminationFile, err := os.CreateTemp(tmpDir, "termination")
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminationPath := terminationFile.Name()
+	terminationFile.Close()
+
+	outputDir := filepath.Join(tmpDir, "artifact-output")
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-existing file from a previous step — the current step will
+	// overwrite it without changing the file count.
+	existingFile := filepath.Join(outputDir, "data.txt")
+	if err := os.WriteFile(existingFile, []byte("old-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	timeout := time.Duration(0)
+	runner := &fakeCallbackRunner{fn: func() {
+		time.Sleep(10 * time.Millisecond)
+		if err := os.WriteFile(existingFile, []byte("new-content-from-step"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}}
+
+	err = Entrypointer{
+		Command:         []string{"echo", "done"},
+		Waiter:          &fakeWaiter{},
+		Runner:          runner,
+		PostWriter:      &fakePostWriter{},
+		TerminationPath: terminationPath,
+		StepMetadataDir: stepDir,
+		Timeout:         &timeout,
+		ArtifactOutputs: []ArtifactOutput{
+			{
+				Name: "data",
+				Type: "content",
+				Path: outputDir,
+			},
+		},
+	}.Go()
+	if err != nil {
+		t.Fatalf("expected step to succeed (overwritten artifact should be detected and uploaded), got: %v", err)
+	}
+
+	// Verify that the artifact was recorded in the termination message.
+	termBytes, readErr := os.ReadFile(terminationPath)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !strings.Contains(string(termBytes), "artifact-data") {
+		t.Errorf("expected termination message to contain artifact-data record for the overwritten artifact, got: %s", string(termBytes))
+	}
+}
+
+type fakeCallbackRunner struct {
+	fn func()
+}
+
+func (f *fakeCallbackRunner) Run(ctx context.Context, args ...string) error {
+	if f.fn != nil {
+		f.fn()
+	}
+	return nil
+}
+
+func TestWouldOverflowTerminationMessage(t *testing.T) {
+	smallEntry := result.RunResult{
+		Key:        "artifact-small",
+		Value:      `{"digest":{"sha256":"abc"},"size":10}`,
+		ResultType: result.StepArtifactsResultType,
+	}
+	largeValue := strings.Repeat("x", 3000)
+	largeEntry := result.RunResult{
+		Key:        "artifact-large",
+		Value:      largeValue,
+		ResultType: result.StepArtifactsResultType,
+	}
+
+	tests := []struct {
+		name               string
+		output             []result.RunResult
+		newEntry           result.RunResult
+		pendingResultsSize int
+		wantOverflow       bool
+	}{
+		{
+			name:               "small entry with no pending results fits",
+			output:             []result.RunResult{},
+			newEntry:           smallEntry,
+			pendingResultsSize: 0,
+			wantOverflow:       false,
+		},
+		{
+			name:               "small entry with large pending results overflows",
+			output:             []result.RunResult{},
+			newEntry:           smallEntry,
+			pendingResultsSize: 4096,
+			wantOverflow:       true,
+		},
+		{
+			name:               "large existing output plus new entry overflows",
+			output:             []result.RunResult{largeEntry},
+			newEntry:           largeEntry,
+			pendingResultsSize: 0,
+			wantOverflow:       true,
+		},
+		{
+			name:               "small entry with moderate pending results fits",
+			output:             []result.RunResult{},
+			newEntry:           smallEntry,
+			pendingResultsSize: 2000,
+			wantOverflow:       false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := wouldOverflowTerminationMessage(tt.output, tt.newEntry, tt.pendingResultsSize)
+			if got != tt.wantOverflow {
+				t.Errorf("wouldOverflowTerminationMessage() = %v, want %v", got, tt.wantOverflow)
+			}
+		})
+	}
+}
+
+func TestEstimatePendingResultsBytes(t *testing.T) {
+	tmpDir := t.TempDir()
+	// When ResultsDirectory is set, both task and step results read from it.
+	resultDir := filepath.Join(tmpDir, "results")
+	if err := os.MkdirAll(resultDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(resultDir, "task-result"), []byte("task-value"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(resultDir, "step-result"), []byte("step-value"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	e := Entrypointer{
+		Results:          []string{"task-result", "missing-result"},
+		StepResults:      []string{"step-result"},
+		ResultsDirectory: resultDir,
+		StepMetadataDir:  tmpDir,
+	}
+
+	got := e.estimatePendingResultsBytes()
+	if got <= 0 {
+		t.Fatalf("estimatePendingResultsBytes() = %d, want > 0", got)
+	}
+
+	taskEntry := result.RunResult{Key: "task-result", Value: "task-value", ResultType: result.TaskRunResultType}
+	stepEntry := result.RunResult{Key: "step-result", Value: "step-value", ResultType: result.StepResultType}
+	taskJSON, err := json.Marshal(taskEntry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stepJSON, err := json.Marshal(stepEntry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := len(taskJSON) + 1 + len(stepJSON) + 1
+
+	if got != expected {
+		t.Errorf("estimatePendingResultsBytes() = %d, want %d", got, expected)
+	}
+}
+
+func TestDirFingerprint(t *testing.T) {
+	dir := t.TempDir()
+
+	fpEmpty := dirFingerprint(dir)
+	if fpEmpty == "" {
+		t.Fatal("dirFingerprint(empty dir) returned empty string")
+	}
+
+	// Adding a file changes the fingerprint.
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fpOneFile := dirFingerprint(dir)
+	if fpOneFile == fpEmpty {
+		t.Error("fingerprint should change after adding a file")
+	}
+
+	// Overwriting the file with different content changes the fingerprint.
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("updated-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fpOverwritten := dirFingerprint(dir)
+	if fpOverwritten == fpOneFile {
+		t.Error("fingerprint should change after overwriting a file")
+	}
+
+	// Same-size overwrite with preserved mtime is still detected (the
+	// cp -p case the reviewer flagged: metadata stays identical but
+	// content differs).
+	filePath := filepath.Join(dir, "a.txt")
+	info, infoErr := os.Stat(filePath)
+	if infoErr != nil {
+		t.Fatal(infoErr)
+	}
+	origMtime := info.ModTime()
+	// Write different content of the same length.
+	if err := os.WriteFile(filePath, []byte("UPDATED-CONTENT"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Restore original mtime to simulate cp -p.
+	if err := os.Chtimes(filePath, origMtime, origMtime); err != nil {
+		t.Fatal(err)
+	}
+	fpCpP := dirFingerprint(dir)
+	if fpCpP == fpOverwritten {
+		t.Error("fingerprint should change after same-size overwrite with preserved mtime (cp -p)")
+	}
+
+	// Nested files are included.
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sub", "b.txt"), []byte("b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fpNested := dirFingerprint(dir)
+	if fpNested == fpOverwritten {
+		t.Error("fingerprint should change after adding a nested file")
+	}
+
+	// Missing directory produces a stable fingerprint.
+	fp1 := dirFingerprint(filepath.Join(dir, "does-not-exist"))
+	fp2 := dirFingerprint(filepath.Join(dir, "does-not-exist"))
+	if fp1 != fp2 {
+		t.Errorf("fingerprint of missing dir should be stable, got %s and %s", fp1, fp2)
+	}
+}
