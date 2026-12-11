@@ -9524,3 +9524,86 @@ func TestAppendPreviousConditionContext(t *testing.T) {
 		})
 	}
 }
+
+func TestIsServiceAccountNotFoundError(t *testing.T) {
+	saNotFound := k8sapierrors.NewNotFound(k8sruntimeschema.GroupResource{Group: "", Resource: "serviceaccounts"}, "build-pipeline-x")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"sa not found", saNotFound, true},
+		{"sa not found wrapped", fmt.Errorf("translating TaskSpec to Pod: %w", saNotFound), true},
+		{"secret not found", k8sapierrors.NewNotFound(k8sruntimeschema.GroupResource{Resource: "secrets"}, "s"), false},
+		{"resourcequota conflict", k8sapierrors.NewConflict(k8sruntimeschema.GroupResource{Resource: "resourcequotas"}, "rq", errors.New("x")), false},
+		{"generic error", errors.New("boom"), false},
+		{"nil", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isServiceAccountNotFoundError(tc.err); got != tc.want {
+				t.Errorf("isServiceAccountNotFoundError() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHandlePodCreationErrorServiceAccountNotFound(t *testing.T) {
+	saErr := fmt.Errorf("translating TaskSpec to Pod: %w",
+		k8sapierrors.NewNotFound(k8sruntimeschema.GroupResource{Resource: "serviceaccounts"}, "build-pipeline-x"))
+	c := &Reconciler{Clock: testClock}
+
+	for _, tc := range []struct {
+		name           string
+		startTime      *metav1.Time
+		wantRequeue    bool
+		expectedReason string
+	}{{
+		name:           "within window requeues",
+		startTime:      &metav1.Time{Time: testClock.Now()},
+		wantRequeue:    true,
+		expectedReason: podconvert.ReasonPodPending,
+	}, {
+		name:           "past window fails permanently",
+		startTime:      &metav1.Time{Time: testClock.Now().Add(-2 * time.Minute)},
+		wantRequeue:    false,
+		expectedReason: podconvert.ReasonPodCreationFailed,
+	}, {
+		name:           "nil start time fails permanently",
+		startTime:      nil,
+		wantRequeue:    false,
+		expectedReason: podconvert.ReasonPodCreationFailed,
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskRun := parse.MustParseV1TaskRun(t, `
+metadata:
+  name: test-taskrun-sa-not-found
+spec:
+  taskRef:
+    name: test-task
+status:
+  conditions:
+  - status: Unknown
+    type: Succeeded
+`)
+			taskRun.Status.StartTime = tc.startTime
+
+			err := c.handlePodCreationError(taskRun, saErr)
+
+			gotRequeue, _ := controller.IsRequeueKey(err)
+			if gotRequeue != tc.wantRequeue {
+				t.Errorf("IsRequeueKey = %v, want %v (err=%v)", gotRequeue, tc.wantRequeue, err)
+			}
+			cond := taskRun.Status.GetCondition(apis.ConditionSucceeded)
+			if cond == nil || cond.Reason != tc.expectedReason {
+				t.Errorf("condition = %v, want reason %q", cond, tc.expectedReason)
+			}
+			if tc.wantRequeue {
+				// Boundedness depends on StartTime being preserved (the quota
+				// cases null it); guard that invariant.
+				if taskRun.Status.StartTime == nil || !taskRun.Status.StartTime.Equal(tc.startTime) {
+					t.Errorf("StartTime = %v, want preserved as %v", taskRun.Status.StartTime, tc.startTime)
+				}
+			}
+		})
+	}
+}
