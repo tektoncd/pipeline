@@ -5,9 +5,9 @@ go 1.27.3
 require (
 	github.com/google/go-cmp v0.7.0
 	github.com/tektoncd/pipeline v1.19.0
-	k8s.io/api v0.35.11
-	k8s.io/apimachinery v0.37.3
-	k8s.io/client-go v0.35.11
+	k8s.io/api v0.35.12
+	k8s.io/apimachinery v0.37.4
+	k8s.io/client-go v0.35.12
 	k8s.io/utils v0.0.0-20260626114624-be93311217bd
 	knative.dev/pkg v0.0.0-20260918182429-5dc1978f0042
 )
