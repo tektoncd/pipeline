@@ -53,8 +53,17 @@ func withArtifactStorage(ctx context.Context, t *testing.T, c *clients, namespac
 
 	withRegistry(ctx, t, c, namespace)
 
-	registryHost := fmt.Sprintf("registry.%s.svc.cluster.local:5000", namespace)
-	repo := registryHost + "/artifacts"
+	return withArtifactStorageAt(ctx, t, c, fmt.Sprintf("registry.%s.svc.cluster.local:5000", namespace))
+}
+
+// withArtifactStorageAt points config-artifact-storage at an in-cluster OCI
+// registry host deployed by the caller (via withRegistry or withZot) and
+// enables the enable-artifacts feature flag for the duration of the test,
+// returning a cleanup function that restores the previous configuration.
+func withArtifactStorageAt(ctx context.Context, t *testing.T, c *clients, host string) func() {
+	t.Helper()
+
+	repo := host + "/artifacts"
 
 	// Only keys that were actually present before are restored; absent keys
 	// are removed rather than reset to "", since an empty (but present)

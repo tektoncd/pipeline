@@ -34,6 +34,9 @@ const (
 	busyboxImage = iota
 	// Registry image
 	registryImage
+	// Zot OCI registry image (per-architecture tags, no manifest list;
+	// no s390x/ppc64le images are published)
+	zotImage
 	// kubectl image
 	kanikoImage
 	// dockerize image
@@ -67,10 +70,19 @@ func initImageNames() map[int]string {
 			kanikoImage:    "mirror.gcr.io/ibmcom/kaniko-project-executor-ppc64le:v0.17.1",
 			dockerizeImage: "mirror.gcr.io/ibmcom/dockerize-ppc64le",
 		}
+	case "arm64":
+		return map[int]string{
+			busyboxImage:   "mirror.gcr.io/busybox@sha256:2f9af5cf39068ec3a9e124feceaa11910c511e23a1670dcfdff0bc16793545fb",
+			registryImage:  "mirror.gcr.io/library/registry:3",
+			zotImage:       "ghcr.io/project-zot/zot-linux-arm64:v2.1.24",
+			kanikoImage:    "gcr.io/kaniko-project/executor:v1.3.0",
+			dockerizeImage: "mirror.gcr.io/jwilder/dockerize",
+		}
 	default:
 		return map[int]string{
 			busyboxImage:   "mirror.gcr.io/busybox@sha256:2f9af5cf39068ec3a9e124feceaa11910c511e23a1670dcfdff0bc16793545fb",
 			registryImage:  "mirror.gcr.io/library/registry:3",
+			zotImage:       "ghcr.io/project-zot/zot-linux-amd64:v2.1.24",
 			kanikoImage:    "gcr.io/kaniko-project/executor:v1.3.0",
 			dockerizeImage: "mirror.gcr.io/jwilder/dockerize",
 		}
@@ -84,6 +96,8 @@ func initExcludedTests() sets.String {
 		return sets.NewString(
 			// Git resolver test using local Gitea instance
 			"TestGitResolver_API",
+			// Zot does not publish s390x images
+			"TestArtifactReferrers",
 			// examples
 			"TestExamples/v1alpha1/taskruns/gcs-resource",
 			"TestExamples/v1beta1/taskruns/gcs-resource",
@@ -93,6 +107,8 @@ func initExcludedTests() sets.String {
 		return sets.NewString(
 			// Git resolver test using local Gitea instance
 			"TestGitResolver_API",
+			// Zot does not publish ppc64le images
+			"TestArtifactReferrers",
 			// examples
 			"TestExamples/v1alpha1/taskruns/gcs-resource",
 			"TestExamples/v1beta1/taskruns/gcs-resource",
