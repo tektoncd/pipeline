@@ -2384,6 +2384,11 @@ func (c *Reconciler) attachArtifactReferrers(ctx context.Context, pr *v1.Pipelin
 		return nil
 	}
 
+	// The media type declared for each output is what AttachReferrers stamps
+	// on the referrer manifest's artifact type; it is resolved from the task
+	// spec rather than the recorded status, which does not carry it.
+	outputMediaTypes := facts.State.GetTaskOutputMediaTypes()
+
 	var results []TaskArtifactResult
 	for taskName, artifacts := range taskArtifacts {
 		if artifacts == nil {
@@ -2391,8 +2396,9 @@ func (c *Reconciler) attachArtifactReferrers(ctx context.Context, pr *v1.Pipelin
 		}
 		for _, a := range artifacts.Outputs {
 			results = append(results, TaskArtifactResult{
-				TaskName: taskName,
-				Artifact: a,
+				TaskName:  taskName,
+				Artifact:  a,
+				MediaType: outputMediaTypes[taskName][a.Name],
 			})
 		}
 	}

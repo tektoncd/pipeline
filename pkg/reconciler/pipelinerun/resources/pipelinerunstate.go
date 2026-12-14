@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	artifactref "github.com/tektoncd/pipeline/internal/artifactref"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline"
 	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline/v1beta1"
@@ -227,6 +228,52 @@ func (state PipelineRunState) GetTaskRunsArtifacts() map[string]*v1.Artifacts {
 		} else {
 			results[rpt.PipelineTask.Name] = rpt.TaskRuns[0].Status.Artifacts
 		}
+	}
+	return results
+}
+
+// GetTaskOutputMediaTypes returns a map of pipeline task name to a map of
+// output artifact name to its declared media type, resolved from the task
+// spec. A task-level declaration wins; an output surfaced from a step
+// artifact via `value: $(steps.<step>.artifacts.<name>)` inherits the step
+// declaration's media type when it does not declare its own, mirroring the
+// inheritance persisted by ApplyArtifactDeclarationPaths in the TaskRun
+// reconciler. Entries are only consulted for tasks present in
+// GetTaskRunsArtifacts, so no completion filtering is done here.
+func (state PipelineRunState) GetTaskOutputMediaTypes() map[string]map[string]string {
+	results := make(map[string]map[string]string)
+	for _, rpt := range state {
+		if rpt.PipelineTask == nil || rpt.ResolvedTask == nil || rpt.ResolvedTask.TaskSpec == nil ||
+			rpt.ResolvedTask.TaskSpec.Artifacts == nil {
+			continue
+		}
+		results[rpt.PipelineTask.Name] = outputMediaTypes(rpt.ResolvedTask.TaskSpec)
+	}
+	return results
+}
+
+// outputMediaTypes resolves the media type declared for each output artifact
+// of a task spec, following step-artifact references for inherited values.
+func outputMediaTypes(spec *v1.TaskSpec) map[string]string {
+	stepArtifacts := map[string]string{}
+	for i := range spec.Steps {
+		if spec.Steps[i].Artifacts == nil {
+			continue
+		}
+		for _, ao := range spec.Steps[i].Artifacts.Outputs {
+			stepArtifacts[spec.Steps[i].Name+"."+ao.Name] = ao.MediaType
+		}
+	}
+
+	results := map[string]string{}
+	for _, out := range spec.Artifacts.Outputs {
+		mediaType := out.MediaType
+		if mediaType == "" && out.Value != "" {
+			if matches := artifactref.StepArtifactValueRegex.FindStringSubmatch(out.Value); len(matches) == 3 {
+				mediaType = stepArtifacts[matches[1]+"."+matches[2]]
+			}
+		}
+		results[out.Name] = mediaType
 	}
 	return results
 }

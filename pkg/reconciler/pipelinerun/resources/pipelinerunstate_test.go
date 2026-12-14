@@ -5150,3 +5150,126 @@ func customRunWithName(name, p1, p2 string) *v1beta1.CustomRun {
 		},
 	}
 }
+
+func TestPipelineRunState_GetTaskOutputMediaTypes(t *testing.T) {
+	testCases := []struct {
+		name        string
+		state       PipelineRunState
+		expectedMap map[string]map[string]string
+	}{
+		{
+			name: "task-level media types",
+			state: PipelineRunState{{
+				PipelineTask: &v1.PipelineTask{Name: "build"},
+				ResolvedTask: &resources.ResolvedTask{
+					TaskSpec: &v1.TaskSpec{
+						Artifacts: &v1.ArtifactDeclarations{
+							Outputs: []v1.ArtifactDeclaration{
+								{Name: "image", MediaType: "application/vnd.oci.image.manifest.v1+json", Subject: true},
+								{Name: "sbom", MediaType: "application/vnd.cyclonedx+json"},
+							},
+						},
+					},
+				},
+			}},
+			expectedMap: map[string]map[string]string{
+				"build": {
+					"image": "application/vnd.oci.image.manifest.v1+json",
+					"sbom":  "application/vnd.cyclonedx+json",
+				},
+			},
+		},
+		{
+			name: "step-surfaced output inherits step media type",
+			state: PipelineRunState{{
+				PipelineTask: &v1.PipelineTask{Name: "build"},
+				ResolvedTask: &resources.ResolvedTask{
+					TaskSpec: &v1.TaskSpec{
+						Artifacts: &v1.ArtifactDeclarations{
+							Outputs: []v1.ArtifactDeclaration{
+								{Name: "image", Value: "$(steps.produce.artifacts.image)"},
+							},
+						},
+						Steps: []v1.Step{{
+							Name: "produce",
+							Artifacts: &v1.StepArtifacts{
+								Outputs: []v1.ArtifactDeclaration{
+									{Name: "image", MediaType: "application/vnd.cyclonedx+json"},
+								},
+							},
+						}},
+					},
+				},
+			}},
+			expectedMap: map[string]map[string]string{
+				"build": {
+					"image": "application/vnd.cyclonedx+json",
+				},
+			},
+		},
+		{
+			name: "task-level media type wins over step",
+			state: PipelineRunState{{
+				PipelineTask: &v1.PipelineTask{Name: "build"},
+				ResolvedTask: &resources.ResolvedTask{
+					TaskSpec: &v1.TaskSpec{
+						Artifacts: &v1.ArtifactDeclarations{
+							Outputs: []v1.ArtifactDeclaration{
+								{Name: "image", MediaType: "application/custom+json", Value: "$(steps.produce.artifacts.image)"},
+							},
+						},
+						Steps: []v1.Step{{
+							Name: "produce",
+							Artifacts: &v1.StepArtifacts{
+								Outputs: []v1.ArtifactDeclaration{
+									{Name: "image", MediaType: "application/vnd.cyclonedx+json"},
+								},
+							},
+						}},
+					},
+				},
+			}},
+			expectedMap: map[string]map[string]string{
+				"build": {
+					"image": "application/custom+json",
+				},
+			},
+		},
+		{
+			name: "no declared media type",
+			state: PipelineRunState{{
+				PipelineTask: &v1.PipelineTask{Name: "build"},
+				ResolvedTask: &resources.ResolvedTask{
+					TaskSpec: &v1.TaskSpec{
+						Artifacts: &v1.ArtifactDeclarations{
+							Outputs: []v1.ArtifactDeclaration{
+								{Name: "image"},
+							},
+						},
+					},
+				},
+			}},
+			expectedMap: map[string]map[string]string{
+				"build": {
+					"image": "",
+				},
+			},
+		},
+		{
+			name: "skips tasks without a resolved task spec",
+			state: PipelineRunState{{
+				PipelineTask: &v1.PipelineTask{Name: "build"},
+			}},
+			expectedMap: map[string]map[string]string{},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.state.GetTaskOutputMediaTypes()
+			if d := cmp.Diff(tc.expectedMap, got); d != "" {
+				t.Errorf("GetTaskOutputMediaTypes() diff (-want +got): %s", d)
+			}
+		})
+	}
+}
