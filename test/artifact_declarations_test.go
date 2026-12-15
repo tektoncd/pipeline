@@ -62,7 +62,7 @@ func withArtifactStorage(ctx context.Context, t *testing.T, c *clients, namespac
 	// the whole controller on config reload.
 	previousStorage := map[string]string{}
 	if cm, err := c.KubeClient.CoreV1().ConfigMaps(system.Namespace()).Get(ctx, config.GetArtifactStorageConfigName(), metav1.GetOptions{}); err == nil {
-		for _, k := range []string{"enabled", "oci-repository", "insecure", "inline-threshold"} {
+		for _, k := range []string{"enabled", "oci-repository", "insecure", "inline-threshold", "oci.credentialsSecret"} {
 			if v, ok := cm.Data[k]; ok {
 				previousStorage[k] = v
 			}
@@ -90,7 +90,7 @@ func withArtifactStorage(ctx context.Context, t *testing.T, c *clients, namespac
 	restore := func() {
 		cm, err := c.KubeClient.CoreV1().ConfigMaps(system.Namespace()).Get(ctx, config.GetArtifactStorageConfigName(), metav1.GetOptions{})
 		if err == nil {
-			for _, k := range []string{"enabled", "oci-repository", "insecure", "inline-threshold"} {
+			for _, k := range []string{"enabled", "oci-repository", "insecure", "inline-threshold", "oci.credentialsSecret"} {
 				if v, ok := previousStorage[k]; ok {
 					cm.Data[k] = v
 				} else {
