@@ -17,10 +17,13 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,6 +36,7 @@ import (
 	reconciletesting "github.com/tektoncd/pipeline/pkg/reconciler/testing"
 	"go.uber.org/zap/zaptest"
 	admissionv1 "k8s.io/api/admission/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,9 +53,11 @@ import (
 	"knative.dev/pkg/injection"
 	secretinformer "knative.dev/pkg/injection/clients/namespacedkube/informers/core/v1/secret"
 	"knative.dev/pkg/logging"
+	"knative.dev/pkg/network"
 	"knative.dev/pkg/system"
 	_ "knative.dev/pkg/system/testing"
 	"knative.dev/pkg/webhook"
+	"sigs.k8s.io/yaml"
 )
 
 func admissionTestContext(t *testing.T, client *fakek8s.Clientset) context.Context {
@@ -189,4 +195,56 @@ func assertDefaultedTimeout(t *testing.T, request *admissionv1.AdmissionRequest,
 	if got := run.Spec.Timeout; got == nil || got.Duration != want {
 		t.Errorf("defaulted timeout = %v, want %v", got, want)
 	}
+}
+
+// TestTerminationGracePeriodOutlastsDrainWindow pins the termination budget the
+// Deployment ships against the drain window the webhook actually runs with.
+// cmd/webhook/main.go leaves webhook.Options.GracePeriod unset, so knative.dev/pkg
+// drains for network.DefaultDrainTimeout. The kubelet SIGKILLs the container once
+// terminationGracePeriodSeconds runs out, so a budget that is not strictly larger
+// cuts in-flight admission requests and the kube-apiserver reports "EOF" (#11152).
+func TestTerminationGracePeriodOutlastsDrainWindow(t *testing.T) {
+	manifest, err := os.ReadFile(filepath.Join("..", "..", "config", "webhook.yaml"))
+	if err != nil {
+		t.Fatalf("reading config/webhook.yaml: %v", err)
+	}
+
+	deployment := findWebhookDeployment(t, manifest)
+	if deployment.Spec.Template.Spec.TerminationGracePeriodSeconds == nil {
+		t.Fatalf("config/webhook.yaml does not set terminationGracePeriodSeconds; the kubelet would "+
+			"apply the %v API default and cut the %v drain window short",
+			defaultTerminationGracePeriod, network.DefaultDrainTimeout)
+	}
+
+	terminationGrace := time.Duration(*deployment.Spec.Template.Spec.TerminationGracePeriodSeconds) * time.Second
+	if terminationGrace <= network.DefaultDrainTimeout {
+		t.Errorf("terminationGracePeriodSeconds = %v, want greater than the %v drain window; "+
+			"the container would be SIGKILLed mid-drain", terminationGrace, network.DefaultDrainTimeout)
+	}
+}
+
+// defaultTerminationGracePeriod is the value the kubelet applies when a Pod does
+// not set terminationGracePeriodSeconds.
+const defaultTerminationGracePeriod = 30 * time.Second
+
+func findWebhookDeployment(t *testing.T, manifest []byte) *appsv1.Deployment {
+	t.Helper()
+
+	for _, document := range bytes.Split(manifest, []byte("\n---")) {
+		if len(bytes.TrimSpace(document)) == 0 {
+			continue
+		}
+
+		var deployment appsv1.Deployment
+		if err := yaml.Unmarshal(document, &deployment); err != nil {
+			t.Fatalf("decoding a document from config/webhook.yaml: %v", err)
+		}
+
+		if deployment.Kind == "Deployment" && deployment.Name == "tekton-pipelines-webhook" {
+			return &deployment
+		}
+	}
+
+	t.Fatal("config/webhook.yaml does not define the tekton-pipelines-webhook Deployment")
+	return nil
 }
