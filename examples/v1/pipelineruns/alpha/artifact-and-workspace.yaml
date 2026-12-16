@@ -1,0 +1,104 @@
+# This example demonstrates artifacts and workspaces coexisting in one
+# PipelineRun, and both mechanisms in one TaskRun.
+#
+# "produce" writes to a PVC workspace and records a content artifact
+# output in the same task — one pod carrying both plumbing paths (init
+# containers, volumes, env, termination message). "consume" reads both
+# back in one task: the artifact is fetched and digest-verified by the
+# platform, the workspace data arrives through the volume.
+#
+# "workspace-only" declares no artifacts at all while sibling tasks do —
+# pinning down that an artifact-carrying pipeline does not leak artifact
+# plumbing (init containers, env, credentials) into artifact-free tasks.
+#
+# Storage is enabled by the namespace-level ConfigMap below — the example
+# runs in its own namespace, so it carries its own config. The small
+# content artifact stays under the inline threshold, so no OCI repository
+# is needed.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: config-artifact-storage
+data:
+  enabled: "true"
+---
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: artifact-and-workspace-
+spec:
+  workspaces:
+    - name: shared
+      volumeClaimTemplate:
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 100Mi
+  pipelineSpec:
+    workspaces:
+      - name: shared
+    artifacts:
+      outputs:
+        - name: source
+          from: tasks.produce.outputs.source
+    tasks:
+      - name: produce
+        taskSpec:
+          workspaces:
+            - name: shared
+          artifacts:
+            outputs:
+              - name: source
+                type: content
+          steps:
+            - name: write
+              image: mirror.gcr.io/bash
+              script: |
+                #!/usr/bin/env bash
+                echo "hello through a workspace" > $(workspaces.shared.path)/message.txt
+                echo "hello through an artifact" > $(outputs.source.path)/message.txt
+        workspaces:
+          - name: shared
+            workspace: shared
+      - name: consume
+        runAfter: [produce]
+        taskSpec:
+          workspaces:
+            - name: shared
+          artifacts:
+            inputs:
+              - name: source
+          steps:
+            - name: read
+              image: mirror.gcr.io/bash
+              script: |
+                #!/usr/bin/env bash
+                set -e
+                grep -q "workspace" "$(workspaces.shared.path)/message.txt" \
+                  || { echo "workspace data did not arrive"; exit 1; }
+                grep -q "artifact" "$(inputs.source.path)/message.txt" \
+                  || { echo "artifact did not arrive"; exit 1; }
+        artifacts:
+          inputs:
+            - name: source
+              from: tasks.produce.outputs.source
+        workspaces:
+          - name: shared
+            workspace: shared
+      - name: workspace-only
+        runAfter: [produce]
+        taskSpec:
+          workspaces:
+            - name: shared
+          steps:
+            - name: read
+              image: mirror.gcr.io/bash
+              script: |
+                #!/usr/bin/env bash
+                set -e
+                grep -q "workspace" "$(workspaces.shared.path)/message.txt" \
+                  || { echo "workspace data did not arrive"; exit 1; }
+        workspaces:
+          - name: shared
+            workspace: shared
