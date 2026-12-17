@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline/v1alpha1"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline/v1beta1"
 	"github.com/tektoncd/pipeline/test/diff"
@@ -98,6 +99,17 @@ spec:
 			t.Logf("ConvertTo() = %#v", v1Beta1StepAction)
 			if d := cmp.Diff(test.v1Beta1StepAction, v1Beta1StepAction, ignoreTypeMeta); d != "" {
 				t.Errorf("expected v1Task is different from what's converted: %s", d)
+			}
+			stable := &v1.StepAction{}
+			if err := v1Beta1StepAction.ConvertTo(t.Context(), stable); err != nil {
+				t.Fatal(err)
+			}
+			var alpha v1alpha1.StepAction
+			if err := alpha.ConvertFrom(t.Context(), stable); err != nil {
+				t.Fatal(err)
+			}
+			if d := cmp.Diff(test.v1AlphaStepAction, &alpha, ignoreTypeMeta); d != "" {
+				t.Errorf("roundtrip through v1: %s", diff.PrintWantGot(d))
 			}
 			gotV1alpha1 := &v1alpha1.StepAction{}
 			if err := gotV1alpha1.ConvertFrom(t.Context(), v1Beta1StepAction); err != nil {

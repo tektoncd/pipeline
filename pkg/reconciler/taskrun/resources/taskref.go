@@ -254,6 +254,13 @@ func resolveStepAction(ctx context.Context, resolver remote.Resolver, name, name
 	if err != nil {
 		return nil, nil, err
 	}
+	if stable, ok := obj.(*v1.StepAction); ok {
+		beta := &v1beta1.StepAction{TypeMeta: metav1.TypeMeta{Kind: v1.StepActionKind, APIVersion: v1beta1.SchemeGroupVersion.String()}}
+		if err := beta.ConvertFrom(ctx, stable); err != nil {
+			return nil, nil, err
+		}
+		obj = beta
+	}
 	switch obj := obj.(type) {
 	case *v1beta1.StepAction:
 		o, err := resolutionhelper.CleanupAndDryRun(ctx, namespace, obj, tekton)

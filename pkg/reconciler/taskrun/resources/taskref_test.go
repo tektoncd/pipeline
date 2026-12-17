@@ -956,6 +956,10 @@ func TestGetStepActionFunc_RemoteResolution_Success(t *testing.T) {
 		}, "\n"),
 		wantStepAction: parse.MustParseV1beta1StepAction(t, stepActionYAMLString),
 	}, {
+		name:           "remote StepAction v1",
+		stepActionYAML: "kind: StepAction\napiVersion: tekton.dev/v1\n" + stepActionYAMLString,
+		wantStepAction: parse.MustParseV1beta1StepAction(t, stepActionYAMLString),
+	}, {
 		name: "remote StepAction v1beta1",
 		stepActionYAML: strings.Join([]string{
 			"kind: StepAction",

@@ -65,6 +65,7 @@ var types = map[schema.GroupVersionKind]resourcesemantics.GenericCRD{
 	v1.SchemeGroupVersion.WithKind("Pipeline"):    &v1.Pipeline{},
 	v1.SchemeGroupVersion.WithKind("TaskRun"):     &v1.TaskRun{},
 	v1.SchemeGroupVersion.WithKind("PipelineRun"): &v1.PipelineRun{},
+	v1.SchemeGroupVersion.WithKind("StepAction"):  &v1.StepAction{},
 
 	// resolution
 	// v1alpha1
@@ -171,12 +172,13 @@ func newConversionController(ctx context.Context, cmw configmap.Watcher) *contro
 		// conversions to and from all types.
 		// "Zygotes" are the supported versions.
 		map[schema.GroupKind]conversion.GroupKindConversion{
-			v1beta1.Kind("StepAction"): {
+			v1.Kind("StepAction"): {
 				DefinitionName: pipeline.StepActionResource.String(),
 				HubVersion:     v1alpha1GroupVersion,
 				Zygotes: map[string]conversion.ConvertibleObject{
 					v1alpha1GroupVersion: &v1alpha1.StepAction{},
 					v1beta1GroupVersion:  &v1beta1.StepAction{},
+					v1GroupVersion:       &v1.StepAction{},
 				},
 			},
 			v1.Kind("Task"): {

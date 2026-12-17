@@ -36,6 +36,10 @@ func (c *FakeTektonV1) PipelineRuns(namespace string) v1.PipelineRunInterface {
 	return newFakePipelineRuns(c, namespace)
 }
 
+func (c *FakeTektonV1) StepActions(namespace string) v1.StepActionInterface {
+	return newFakeStepActions(c, namespace)
+}
+
 func (c *FakeTektonV1) Tasks(namespace string) v1.TaskInterface {
 	return newFakeTasks(c, namespace)
 }
