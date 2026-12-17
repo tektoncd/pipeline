@@ -35,7 +35,6 @@ const StepActionKind = "StepAction"
 // The Step can only reference it from the cluster or using remote resolution.
 //
 // +k8s:openapi-gen=true
-// +kubebuilder:storageversion
 type StepAction struct {
 	metav1.TypeMeta `json:",inline"`
 	// +optional

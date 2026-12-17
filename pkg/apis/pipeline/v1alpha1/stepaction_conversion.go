@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 
+	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline/v1beta1"
 	"knative.dev/pkg/apis"
 )
@@ -32,6 +33,10 @@ func (s *StepAction) ConvertTo(ctx context.Context, to apis.Convertible) error {
 	case *v1beta1.StepAction:
 		sink.ObjectMeta = s.ObjectMeta
 		return s.Spec.ConvertTo(ctx, &sink.Spec)
+	case *v1.StepAction:
+		sink.ObjectMeta = s.ObjectMeta
+		sink.Spec = v1.StepActionSpec(s.Spec)
+		return nil
 	default:
 		return fmt.Errorf("unknown version, got: %T", sink)
 	}
@@ -64,6 +69,10 @@ func (s *StepAction) ConvertFrom(ctx context.Context, from apis.Convertible) err
 	case *v1beta1.StepAction:
 		s.ObjectMeta = source.ObjectMeta
 		return s.Spec.ConvertFrom(ctx, &source.Spec)
+	case *v1.StepAction:
+		s.ObjectMeta = source.ObjectMeta
+		s.Spec = StepActionSpec(source.Spec)
+		return nil
 	default:
 		return fmt.Errorf("unknown version, got: %T", source)
 	}

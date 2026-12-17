@@ -54,6 +54,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&TaskRunList{},
 		&PipelineRun{},
 		&PipelineRunList{},
+		&StepAction{},
+		&StepActionList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil
