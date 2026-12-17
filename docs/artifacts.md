@@ -143,6 +143,8 @@ to 4096 bytes. That message includes all inline artifacts, Task and Step results
 Task and Step provenance, and JSON serialization overhead. When a backend is
 configured, an artifact is uploaded there if it exceeds the inline threshold or
 if inlining it would push the combined termination message above 4096 bytes.
+The entrypoint checks all collected outputs together and can move an earlier
+inline artifact to the backend when a later output makes the message too large.
 
 ### Validation
 

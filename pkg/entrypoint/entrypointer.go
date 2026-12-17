@@ -379,6 +379,8 @@ func (e Entrypointer) Go() error {
 					PipelineRun: e.ArtifactPipelineRun,
 					Namespace:   e.ArtifactNamespace,
 				}
+				artifactStart := len(output)
+				var inlineOutputs []inlineArtifactOutput
 				for _, ao := range e.ArtifactOutputs {
 					if ao.Type == v1.ArtifactTypeReference {
 						if _, statErr := os.Stat(ao.Path); os.IsNotExist(statErr) {
@@ -416,32 +418,22 @@ func (e Entrypointer) Go() error {
 						ResultType: result.StepArtifactsResultType,
 					}
 					if av.Inline != "" && e.ArtifactProvider != nil && ao.Repository != "" {
-						if wouldOverflowTerminationMessage(output, newEntry, pendingResultsSize) {
-							slog.Info("Inline artifact would overflow termination message, falling back to backend",
-								slog.String("name", ao.Name))
-							if budget != nil {
-								if refundErr := budget.Refund(len(av.Inline)); refundErr != nil {
-									slog.Warn("Failed to refund inline budget", slog.String("name", ao.Name), slog.Any("error", refundErr))
-								}
-							}
-							av, uploadErr = UploadArtifact(uploadCtx, ao, e.ArtifactProvider, 0, nil, meta)
-							if uploadErr != nil {
-								err = mapUploadContextError(ctx, uploadErr, ao.Name)
-								slog.Error("Error uploading artifact to backend", slog.String("name", ao.Name), slog.Any("error", uploadErr))
-								if !IsContextDeadlineError(err) && !IsContextCanceledError(err) {
-									output = append(output, e.outputRunResult(uploadErr.Error()))
-								}
-								break
-							}
-							avJSON, jsonErr = json.Marshal(av)
-							if jsonErr != nil {
-								err = fmt.Errorf("marshalling artifact value %s: %w", ao.Name, jsonErr)
-								break
-							}
-							newEntry.Value = string(avJSON)
-						}
+						inlineOutputs = append(inlineOutputs, inlineArtifactOutput{
+							output: ao, index: len(output), size: len(av.Inline),
+						})
 					}
 					output = append(output, newEntry)
+				}
+				if err == nil && len(output) > artifactStart {
+					err = e.fitArtifactOutputs(uploadCtx, output, inlineOutputs, pendingResultsSize, budget, meta)
+					if err != nil {
+						slog.Error("Failed to fit artifact outputs in termination message", slog.Any("error", err))
+						// Do not send an oversized partial artifact message on failure.
+						output = output[:artifactStart]
+						if !IsContextDeadlineError(err) && !IsContextCanceledError(err) {
+							output = append(output, e.outputRunResult(err.Error()))
+						}
+					}
 				}
 			}
 		default:
@@ -1125,6 +1117,49 @@ func dirFingerprint(dir string) (string, error) {
 		return "", walkErr
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+type inlineArtifactOutput struct {
+	output ArtifactOutput
+	index  int
+	size   int
+}
+
+func (e Entrypointer) fitArtifactOutputs(ctx context.Context, output []result.RunResult, inlineOutputs []inlineArtifactOutput, pendingSize int, budget *InlineBudgetTracker, meta ArtifactMetadata) error {
+	for _, candidate := range inlineOutputs {
+		data, err := json.Marshal(output)
+		if err != nil {
+			return fmt.Errorf("marshalling artifact outputs: %w", err)
+		}
+		if len(data)+pendingSize <= termination.MaxContainerTerminationMessageLength {
+			return nil
+		}
+		slog.Info("Inline artifact would overflow termination message, falling back to backend",
+			slog.String("name", candidate.output.Name))
+		av, err := UploadArtifact(ctx, candidate.output, e.ArtifactProvider, 0, nil, meta)
+		if err != nil {
+			return mapUploadContextError(ctx, err, candidate.output.Name)
+		}
+		value, err := json.Marshal(av)
+		if err != nil {
+			return fmt.Errorf("marshalling artifact value %s: %w", candidate.output.Name, err)
+		}
+		output[candidate.index].Value = string(value)
+		if budget != nil {
+			if err := budget.Refund(candidate.size); err != nil {
+				return fmt.Errorf("refunding inline budget for artifact %s: %w", candidate.output.Name, err)
+			}
+		}
+	}
+	data, err := json.Marshal(output)
+	if err != nil {
+		return fmt.Errorf("marshalling artifact outputs: %w", err)
+	}
+	if !e.CompressTerminationMessage && len(data)+pendingSize > termination.MaxContainerTerminationMessageLength {
+		return fmt.Errorf("artifact outputs and pending results require %d bytes, exceeding the %d-byte termination message limit",
+			len(data)+pendingSize, termination.MaxContainerTerminationMessageLength)
+	}
+	return nil
 }
 
 // wouldOverflowTerminationMessage checks whether adding newEntry to the

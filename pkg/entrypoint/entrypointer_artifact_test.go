@@ -38,6 +38,238 @@ import (
 	"github.com/tektoncd/pipeline/pkg/termination"
 )
 
+func TestFitArtifactOutputs_NoBackendFallback(t *testing.T) {
+	output := []result.RunResult{{
+		Key: "artifact-large", Value: strings.Repeat("x", 4096), ResultType: result.StepArtifactsResultType,
+	}}
+	e := Entrypointer{}
+	if err := e.fitArtifactOutputs(context.Background(), output, nil, 0, nil, ArtifactMetadata{}); err == nil {
+		t.Fatal("expected an explicit error when no fallback can make the message fit")
+	}
+	e.CompressTerminationMessage = true
+	if err := e.fitArtifactOutputs(context.Background(), output, nil, 0, nil, ArtifactMetadata{}); err != nil {
+		t.Fatalf("compressed messages should remain subject to the compressed writer's size check: %v", err)
+	}
+}
+
+func TestFitArtifactOutputs_FallbackRespectsContext(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "data"), []byte("content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, deadline := range []bool{false, true} {
+		name := "cancelled"
+		if deadline {
+			name = "deadline"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			if deadline {
+				cancel()
+				ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+			} else {
+				cancel()
+			}
+			defer cancel()
+			e := Entrypointer{ArtifactProvider: &stallingProvider{stallDuration: time.Minute}}
+			output := []result.RunResult{{Key: "artifact-data", Value: "inline", ResultType: result.StepArtifactsResultType}}
+			candidates := []inlineArtifactOutput{{
+				output: ArtifactOutput{Name: "data", Path: dir, Repository: "example.com/data"},
+				index:  0, size: 100,
+			}}
+			err := e.fitArtifactOutputs(ctx, output, candidates, 4096, nil, ArtifactMetadata{})
+			if deadline {
+				if !IsContextDeadlineError(err) {
+					t.Fatalf("expected step deadline error, got %v", err)
+				}
+			} else if !IsContextCanceledError(err) {
+				t.Fatalf("expected step cancellation error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestEntrypointer_ArtifactOutputsFitRegardlessOfOrder(t *testing.T) {
+	srv := httptest.NewServer(registry.New())
+	defer srv.Close()
+	provider := ocibackend.NewOCIProvider("",
+		ocibackend.WithInsecure(true),
+		ocibackend.WithRemoteOptions(remote.WithTransport(srv.Client().Transport)),
+	)
+	for _, reverse := range []bool{false, true} {
+		name := "inline first"
+		if reverse {
+			name = "backend first"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			artifactsDir := filepath.Join(dir, "artifacts")
+			resultDir := filepath.Join(dir, "results")
+			for _, path := range []string{artifactsDir, resultDir} {
+				if err := os.MkdirAll(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			outputs := []ArtifactOutput{
+				{Name: "small", Path: filepath.Join(dir, "small"), Repository: strings.TrimPrefix(srv.URL, "http://") + "/artifacts/small"},
+				{Name: "large", Path: filepath.Join(dir, "large"), Repository: strings.TrimPrefix(srv.URL, "http://") + "/artifacts/large"},
+			}
+			contents := [][]byte{make([]byte, 384), make([]byte, 2048)}
+			rng := rand.New(rand.NewSource(42))
+			backendEntries := []result.RunResult{{
+				Key: "StartedAt", Value: "2026-12-17T06:31:21.000Z", ResultType: result.InternalTektonResultType,
+			}}
+			var inlineEntry result.RunResult
+			for i, artifact := range outputs {
+				if _, err := rng.Read(contents[i]); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(artifact.Path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(artifact.Path, "data")
+				if err := os.WriteFile(path, contents[i], 0o644); err != nil {
+					t.Fatal(err)
+				}
+				value, err := UploadArtifact(context.Background(), artifact, provider, 1024, nil, ArtifactMetadata{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (value.Inline != "") != (i == 0) {
+					t.Fatalf("artifact %s has unexpected inline eligibility", artifact.Name)
+				}
+				if i == 0 {
+					data, err := json.Marshal(value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					inlineEntry = result.RunResult{Key: "artifact-small", Value: string(data), ResultType: result.StepArtifactsResultType}
+					value, err = UploadArtifact(context.Background(), artifact, provider, 0, nil, ArtifactMetadata{})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				data, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				backendEntries = append(backendEntries, result.RunResult{
+					Key: "artifact-" + artifact.Name, Value: string(data), ResultType: result.StepArtifactsResultType,
+				})
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			taskResult := result.RunResult{Key: "padding", ResultType: result.TaskRunResultType}
+			backendEntries = append(backendEntries, taskResult)
+			data, err := json.Marshal(backendEntries)
+			if err != nil {
+				t.Fatal(err)
+			}
+			taskResult.Value = strings.Repeat("x", termination.MaxContainerTerminationMessageLength-len(data)-64)
+			backendEntries[3] = taskResult
+			data, err = json.Marshal(backendEntries)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(data) > termination.MaxContainerTerminationMessageLength {
+				t.Fatal("fixture with two backend references must fit")
+			}
+			mixedEntries := append([]result.RunResult(nil), backendEntries...)
+			mixedEntries[1] = inlineEntry
+			data, err = json.Marshal(mixedEntries)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(data) <= termination.MaxContainerTerminationMessageLength {
+				t.Fatal("fixture with inline and backend outputs must overflow")
+			}
+			resultJSON, err := json.Marshal(taskResult)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if wouldOverflowTerminationMessage(backendEntries[:1], inlineEntry, len(resultJSON)+1) {
+				t.Fatal("first inline output with pending result must fit before the second output")
+			}
+			orderedOutputs := append([]ArtifactOutput(nil), outputs...)
+			if reverse {
+				orderedOutputs[0], orderedOutputs[1] = orderedOutputs[1], orderedOutputs[0]
+			}
+			e := Entrypointer{
+				Command: []string{"produce"},
+				Runner: &fakeCallbackRunner{fn: func() {
+					for i, artifact := range outputs {
+						if err := os.WriteFile(filepath.Join(artifact.Path, "data"), contents[i], 0o644); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := os.WriteFile(filepath.Join(resultDir, "padding"), []byte(taskResult.Value), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}},
+				Waiter:                  &fakeWaiter{waitCancelDuration: time.Minute},
+				PostWriter:              &fakePostWriter{},
+				PostFile:                filepath.Join(dir, "post"),
+				TerminationPath:         filepath.Join(dir, "termination"),
+				StepMetadataDir:         filepath.Join(dir, "step"),
+				ArtifactsDirectory:      artifactsDir,
+				ResultsDirectory:        resultDir,
+				Results:                 []string{"padding"},
+				ResultExtractionMethod:  ResultExtractionMethodTerminationMessage,
+				ArtifactOutputs:         orderedOutputs,
+				ArtifactProvider:        provider,
+				ArtifactInlineThreshold: 1024,
+			}
+			if err := e.Go(); err != nil {
+				t.Fatalf("Entrypointer.Go() = %v", err)
+			}
+			message, err := os.ReadFile(e.TerminationPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(message) > termination.MaxContainerTerminationMessageLength {
+				t.Fatalf("termination message is %d bytes", len(message))
+			}
+			var entries []result.RunResult
+			if err := json.Unmarshal(message, &entries); err != nil {
+				t.Fatal(err)
+			}
+			found := make(map[string]bool)
+			for _, entry := range entries {
+				if entry.Key == "padding" {
+					if entry.Value != taskResult.Value {
+						t.Error("task result was not preserved")
+					}
+					found[entry.Key] = true
+				}
+				if entry.ResultType != result.StepArtifactsResultType {
+					continue
+				}
+				var value pipelinev1.ArtifactValue
+				if err := json.Unmarshal([]byte(entry.Value), &value); err != nil {
+					t.Fatal(err)
+				}
+				if value.Inline != "" || value.Uri == "" || len(value.Digest) == 0 {
+					t.Fatalf("expected backend artifact with digest, got %+v", value)
+				}
+				found[entry.Key] = true
+			}
+			for _, key := range []string{"artifact-small", "artifact-large", "padding"} {
+				if !found[key] {
+					t.Errorf("missing termination entry %s", key)
+				}
+			}
+			budget, err := os.ReadFile(filepath.Join(artifactsDir, ".inline-budget"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(budget) != "0" {
+				t.Errorf("inline budget was not refunded: %s", budget)
+			}
+		})
+	}
+}
+
 func TestEntrypointer_ArtifactProvenanceOverflowFallsBackToBackend(t *testing.T) {
 	srv := httptest.NewServer(registry.New())
 	defer srv.Close()
