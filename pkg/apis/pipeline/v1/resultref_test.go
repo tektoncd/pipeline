@@ -1021,3 +1021,26 @@ func TestGetVarSubstitutionExpressionsForPipelineResult(t *testing.T) {
 		})
 	}
 }
+
+func TestPipelineTaskResultRefsComputeResources(t *testing.T) {
+	raw := func(v string) v1.ComputeResourceRequirements {
+		return v1.ComputeResourceRequirements{RawRequests: map[corev1.ResourceName]string{corev1.ResourceMemory: v}}
+	}
+	pt := &v1.PipelineTask{
+		Name: "consumer",
+		TaskSpec: &v1.EmbeddedTask{TaskSpec: v1.TaskSpec{
+			StepTemplate: &v1.StepTemplate{ComputeResources: raw("$(tasks.tmpl.results.mem)")},
+			Steps:        []v1.Step{{Name: "s", Image: "i", ComputeResources: raw("$(tasks.step.results.mem)")}},
+			Sidecars:     []v1.Sidecar{{Name: "c", Image: "i", ComputeResources: raw("$(tasks.sidecar.results.mem)")}},
+		}},
+	}
+	got := map[string]bool{}
+	for _, r := range v1.PipelineTaskResultRefs(pt) {
+		got[r.PipelineTask] = true
+	}
+	for _, want := range []string{"tmpl", "step", "sidecar"} {
+		if !got[want] {
+			t.Errorf("expected result ref to task %q, got %v", want, got)
+		}
+	}
+}
