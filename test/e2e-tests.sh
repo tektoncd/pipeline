@@ -32,6 +32,7 @@ KEEP_POD_ON_CANCEL=${KEEP_POD_ON_CANCEL:="false"}
 ENABLE_CEL_IN_WHENEXPRESSION=${ENABLE_CEL_IN_WHENEXPRESSION:="false"}
 ENABLE_PARAM_ENUM=${ENABLE_PARAM_ENUM:="false"}
 ENABLE_ARTIFACTS=${ENABLE_ARTIFACTS:="false"}
+ENABLE_PIPELINERUN_OUTCOMES=${ENABLE_PIPELINERUN_OUTCOMES:="false"}
 ENABLE_CONCISE_RESOLVER_SYNTAX=${ENABLE_CONCISE_RESOLVER_SYNTAX:="false"}
 ENABLE_KUBERNETES_SIDECAR=${ENABLE_KUBERNETES_SIDECAR:="false"}
 ENABLE_TERMINATION_MESSAGE_COMPRESSION=${ENABLE_TERMINATION_MESSAGE_COMPRESSION:="false"}
@@ -144,6 +145,17 @@ function set_enable_concise_resolver_syntax() {
   with_retries kubectl patch configmap feature-flags -n tekton-pipelines -p "$jsonpatch"
 }
 
+function set_enable_pipelinerun_outcomes() {
+  local method="$1"
+  if [ "$method" != "false" ] && [ "$method" != "true" ]; then
+    printf "Invalid value for enable-pipelinerun-outcomes %s\n" ${method}
+    exit 255
+  fi
+  jsonpatch=$(printf "{\"data\": {\"enable-pipelinerun-outcomes\": \"%s\"}}" "$method")
+  echo "feature-flags ConfigMap patch: ${jsonpatch}"
+  with_retries kubectl patch configmap feature-flags -n tekton-pipelines -p "$jsonpatch"
+}
+
 function set_enable_kubernetes_sidecar() {
   local method="$1"
   if [ "$method" != "false" ] && [ "$method" != "true" ]; then
@@ -205,6 +217,7 @@ set_keep_pod_on_cancel "$KEEP_POD_ON_CANCEL"
 set_cel_in_whenexpression "$ENABLE_CEL_IN_WHENEXPRESSION"
 set_enable_param_enum "$ENABLE_PARAM_ENUM"
 set_enable_artifacts "$ENABLE_ARTIFACTS"
+set_enable_pipelinerun_outcomes "$ENABLE_PIPELINERUN_OUTCOMES"
 set_enable_concise_resolver_syntax "$ENABLE_CONCISE_RESOLVER_SYNTAX"
 set_enable_kubernetes_sidecar "$ENABLE_KUBERNETES_SIDECAR"
 set_enable_termination_message_compression "$ENABLE_TERMINATION_MESSAGE_COMPRESSION"
