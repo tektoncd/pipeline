@@ -271,6 +271,7 @@ Package v1 contains API Schema definitions for the pipeline v1 API group
 ### Resource Types
 - [Pipeline](#pipeline)
 - [PipelineRun](#pipelinerun)
+- [StepAction](#stepaction)
 - [Task](#task)
 - [TaskRun](#taskrun)
 
@@ -580,6 +581,7 @@ ParamSpecs is a list of ParamSpec
 _Appears in:_
 - [EmbeddedTask](#embeddedtask)
 - [PipelineSpec](#pipelinespec)
+- [StepActionSpec](#stepactionspec)
 - [StepActionSpec](#stepactionspec)
 - [StepActionSpec](#stepactionspec)
 - [TaskSpec](#taskspec)
@@ -1407,6 +1409,52 @@ _Appears in:_
 | `when` _[StepWhenExpressions](#stepwhenexpressions)_ | When is a list of when expressions that need to be true for the task to run |  | Optional: \{\} <br /> |
 
 
+#### StepAction
+
+
+
+StepAction represents the actionable components of Step.
+The Step can only reference it from the cluster or using remote resolution.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `tekton.dev/v1` | | |
+| `kind` _string_ | `StepAction` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
+| `spec` _[StepActionSpec](#stepactionspec)_ | Spec holds the desired state of the Step from the client |  | Optional: \{\} <br /> |
+
+
+#### StepActionSpec
+
+
+
+StepActionSpec contains the actionable components of a step.
+
+
+
+_Appears in:_
+- [StepAction](#stepaction)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `description` _string_ | Description is a user-facing description of the stepaction that may be<br />used to populate a UI. |  | Optional: \{\} <br /> |
+| `image` _string_ | Image reference name to run for this StepAction.<br />More info: https://kubernetes.io/docs/concepts/containers/images |  | Optional: \{\} <br /> |
+| `command` _string array_ | Entrypoint array. Not executed within a shell.<br />The image's ENTRYPOINT is used if this is not provided.<br />Variable references $(VAR_NAME) are expanded using the container's environment. If a variable<br />cannot be resolved, the reference in the input string will be unchanged. Double $$ are reduced<br />to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e. "$$(VAR_NAME)" will<br />produce the string literal "$(VAR_NAME)". Escaped references will never be expanded, regardless<br />of whether the variable exists or not. Cannot be updated.<br />More info: https://kubernetes.io/docs/tasks/inject-data-application/define-command-argument-container/#running-a-command-in-a-shell |  | Optional: \{\} <br /> |
+| `args` _string array_ | Arguments to the entrypoint.<br />The image's CMD is used if this is not provided.<br />Variable references $(VAR_NAME) are expanded using the container's environment. If a variable<br />cannot be resolved, the reference in the input string will be unchanged. Double $$ are reduced<br />to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e. "$$(VAR_NAME)" will<br />produce the string literal "$(VAR_NAME)". Escaped references will never be expanded, regardless<br />of whether the variable exists or not. Cannot be updated.<br />More info: https://kubernetes.io/docs/tasks/inject-data-application/define-command-argument-container/#running-a-command-in-a-shell |  | Optional: \{\} <br /> |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#envvar-v1-core) array_ | List of environment variables to set in the container.<br />Cannot be updated. |  | Optional: \{\} <br /> |
+| `script` _string_ | Script is the contents of an executable file to execute.<br />If Script is not empty, the Step cannot have an Command and the Args will be passed to the Script. |  | Optional: \{\} <br /> |
+| `workingDir` _string_ | Step's working directory.<br />If not specified, the container runtime's default will be used, which<br />might be configured in the container image.<br />Cannot be updated. |  | Optional: \{\} <br /> |
+| `params` _[ParamSpecs](#paramspecs)_ | Params is a list of input parameters required to run the stepAction.<br />Params must be supplied as inputs in Steps unless they declare a defaultvalue. |  | Optional: \{\} <br /> |
+| `results` _[StepResult](#stepresult) array_ | Results are values that this StepAction can output |  | Optional: \{\} <br /> |
+| `artifacts` _[StepArtifacts](#stepartifacts)_ | Artifacts declares artifact outputs this StepAction produces.<br />Only outputs are supported — inputs are declared at Task scope. |  | Optional: \{\} <br /> |
+| `securityContext` _[SecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#securitycontext-v1-core)_ | SecurityContext defines the security options the Step should be run with.<br />If set, the fields of SecurityContext override the equivalent fields of PodSecurityContext.<br />More info: https://kubernetes.io/docs/tasks/configure-pod-container/security-context/<br />The value set in StepAction will take precedence over the value from Task. |  | Optional: \{\} <br /> |
+| `volumeMounts` _[VolumeMount](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#volumemount-v1-core) array_ | Volumes to mount into the Step's filesystem.<br />Cannot be updated. |  | Optional: \{\} <br /> |
+
+
 #### StepArtifacts
 
 
@@ -1419,6 +1467,7 @@ scope and passed to steps as params.
 
 _Appears in:_
 - [Step](#step)
+- [StepActionSpec](#stepactionspec)
 - [StepActionSpec](#stepactionspec)
 - [StepActionSpec](#stepactionspec)
 
@@ -1454,6 +1503,7 @@ StepResult used to describe the Results of a Step.
 _Appears in:_
 - [Step](#step)
 - [Step](#step)
+- [StepActionSpec](#stepactionspec)
 - [StepActionSpec](#stepactionspec)
 - [StepActionSpec](#stepactionspec)
 

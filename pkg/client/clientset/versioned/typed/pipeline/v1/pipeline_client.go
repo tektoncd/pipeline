@@ -30,6 +30,7 @@ type TektonV1Interface interface {
 	RESTClient() rest.Interface
 	PipelinesGetter
 	PipelineRunsGetter
+	StepActionsGetter
 	TasksGetter
 	TaskRunsGetter
 }
@@ -45,6 +46,10 @@ func (c *TektonV1Client) Pipelines(namespace string) PipelineInterface {
 
 func (c *TektonV1Client) PipelineRuns(namespace string) PipelineRunInterface {
 	return newPipelineRuns(c, namespace)
+}
+
+func (c *TektonV1Client) StepActions(namespace string) StepActionInterface {
+	return newStepActions(c, namespace)
 }
 
 func (c *TektonV1Client) Tasks(namespace string) TaskInterface {

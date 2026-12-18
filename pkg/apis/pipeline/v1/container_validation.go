@@ -177,14 +177,7 @@ func (s *Step) Validate(ctx context.Context) (errs *apis.FieldError) {
 			errs = errs.Also(apis.ErrMissingField("Image"))
 		}
 
-		if s.Script != "" {
-			if len(s.Command) > 0 {
-				errs = errs.Also(&apis.FieldError{
-					Message: "script cannot be used with command",
-					Paths:   []string{"script"},
-				})
-			}
-		}
+		errs = errs.Also(validateScriptAndCommand(s.Script, s.Command))
 	}
 
 	if s.Name != "" {
@@ -385,13 +378,17 @@ func (sc *Sidecar) Validate(ctx context.Context) (errs *apis.FieldError) {
 		errs = errs.Also(apis.ErrMissingField("image"))
 	}
 
-	if sc.Script != "" {
-		if len(sc.Command) > 0 {
-			errs = errs.Also(&apis.FieldError{
-				Message: "script cannot be used with command",
-				Paths:   []string{"script"},
-			})
+	return errs.Also(validateScriptAndCommand(sc.Script, sc.Command))
+}
+
+const scriptField = "script"
+
+func validateScriptAndCommand(script string, command []string) *apis.FieldError {
+	if script != "" && len(command) > 0 {
+		return &apis.FieldError{
+			Message: "script cannot be used with command",
+			Paths:   []string{scriptField},
 		}
 	}
-	return errs
+	return nil
 }

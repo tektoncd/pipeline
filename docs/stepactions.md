@@ -29,11 +29,16 @@ A `Step` is not reusable, the work it performs is reusable and referenceable. `S
 
 ## Configuring a `StepAction`
 
+Use `tekton.dev/v1` for new `StepAction` manifests. To upgrade a `v1alpha1`
+or `v1beta1` manifest, change `apiVersion` to `tekton.dev/v1` and keep the
+same `spec`. Both older versions are still served. Kubernetes stores new
+and updated `StepAction` objects as `v1`.
+
 A `StepAction` definition supports the following fields:
 
 - Required
   - [`apiVersion`][kubernetes-overview] - Specifies the API version. For example,
-    `tekton.dev/v1alpha1`.
+    `tekton.dev/v1`.
   - [`kind`][kubernetes-overview] - Identifies this resource object as a `StepAction` object.
   - [`metadata`][kubernetes-overview] - Specifies metadata that uniquely identifies the
     `StepAction` resource object. For example, a `name`.
@@ -60,7 +65,7 @@ A `StepAction` definition supports the following fields:
 The example below demonstrates the use of most of the above-mentioned fields:
 
 ```yaml
-apiVersion: tekton.dev/v1beta1
+apiVersion: tekton.dev/v1
 kind: StepAction
 metadata:
   name: example-stepaction-name
@@ -80,7 +85,7 @@ Like with `Tasks`, a `StepAction` must declare all the parameters that it uses. 
  `Parameters` are passed to the `StepAction` from its corresponding `Step` referencing it.
 
 ```yaml
-apiVersion: tekton.dev/v1beta1
+apiVersion: tekton.dev/v1
 kind: StepAction
 metadata:
   name: stepaction-using-params
@@ -156,7 +161,7 @@ This order ensures that:
 A `StepAction` also declares the results that it will emit.
 
 ```yaml
-apiVersion: tekton.dev/v1alpha1
+apiVersion: tekton.dev/v1
 kind: StepAction
 metadata:
   name: stepaction-declaring-results
@@ -178,7 +183,7 @@ It is possible that a `StepAction` with `Results` is used multiple times in the 
 `StepActions` can also emit `Results` to `$(step.results.<resultName>.path)`.
 
 ```yaml
-apiVersion: tekton.dev/v1alpha1
+apiVersion: tekton.dev/v1
 kind: StepAction
 metadata:
   name: stepaction-declaring-results
@@ -316,7 +321,7 @@ spec:
 You can declare `workingDir` in a `StepAction`:
 
 ```yaml
-apiVersion: tekton.dev/v1alpha1
+apiVersion: tekton.dev/v1
 kind: StepAction
 metadata:
   name: example-stepaction-name
@@ -332,7 +337,7 @@ The `Task` using the `StepAction` has more context about how the `Steps` have be
 The `StepAction` can parametrize the `workingDir` and work relative to it. This way, the `Task` does not really need control over the workingDir, it just needs to pass the path as a parameter.
 
 ```yaml
-apiVersion: tekton.dev/v1alpha1
+apiVersion: tekton.dev/v1
 kind: StepAction
 metadata:
   name: example-stepaction-name
@@ -350,7 +355,7 @@ spec:
 You can declare `securityContext` in a `StepAction`:
 
 ```yaml
-apiVersion: tekton.dev/v1alpha1
+apiVersion: tekton.dev/v1
 kind: StepAction
 metadata:
   name: example-stepaction-name
@@ -370,7 +375,7 @@ Note that the `securityContext` from `StepAction` will overwrite the `securityCo
 You can define `VolumeMounts` in `StepActions`. The `name` of the `VolumeMount` MUST be a single reference to a string `Parameter`. For example, `$(params.registryConfig)` is valid while `$(params.registryConfig)-foo` and `"unparametrized-name"` are invalid. This is to ensure reusability of `StepActions` such that `Task` authors have control of which `Volumes` they bind to the `VolumeMounts`.
 
 ```yaml
-apiVersion: tekton.dev/v1alpha1
+apiVersion: tekton.dev/v1
 kind: StepAction
 metadata:
   name: myStep
