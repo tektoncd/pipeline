@@ -291,11 +291,14 @@ spec:
     params:
       - name: message
         value: $(params.message)
-    steps:
-    - name: build
-      image: bash:3.2
-      script: |
-        echo "$(params.message)"
+    taskSpec:
+      params:
+      - name: message
+      steps:
+      - name: build
+        image: bash:3.2
+        script: |
+          echo "$(params.message)"
 ```
 
 If the `Param` value passed in by `PipelineRun` is **NOT** in the predefined `enum` list, the `PipelineRun` will fail with reason `InvalidParamValue`.
