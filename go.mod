@@ -40,7 +40,7 @@ require (
 	golang.org/x/crypto v0.61.0
 	golang.org/x/sync v0.25.0
 	gomodules.xyz/jsonpatch/v2 v2.5.0
-	google.golang.org/grpc v1.85.1
+	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 	k8s.io/api v0.35.12
 	k8s.io/apiextensions-apiserver v0.35.12
