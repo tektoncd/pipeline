@@ -18,12 +18,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
 	"strings"
 
 	defaultconfig "github.com/tektoncd/pipeline/pkg/apis/config"
+	nsconfig "github.com/tektoncd/pipeline/pkg/apis/config/namespace"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline"
 	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline/v1alpha1"
@@ -31,13 +33,16 @@ import (
 	"github.com/tektoncd/pipeline/pkg/apis/resolution"
 	resolutionv1alpha1 "github.com/tektoncd/pipeline/pkg/apis/resolution/v1alpha1"
 	resolutionv1beta1 "github.com/tektoncd/pipeline/pkg/apis/resolution/v1beta1"
+	admissionv1 "k8s.io/api/admission/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	kubeclient "knative.dev/pkg/client/injection/kube/client"
 	"knative.dev/pkg/configmap"
 	"knative.dev/pkg/controller"
 	"knative.dev/pkg/injection"
 	"knative.dev/pkg/injection/sharedmain"
 	pkgleaderelection "knative.dev/pkg/leaderelection"
 	"knative.dev/pkg/logging"
+	"knative.dev/pkg/reconciler"
 	"knative.dev/pkg/signals"
 	"knative.dev/pkg/system"
 	"knative.dev/pkg/webhook"
@@ -49,22 +54,27 @@ import (
 	"knative.dev/pkg/webhook/resourcesemantics/validation"
 )
 
+const (
+	taskRunKind     = "TaskRun"
+	pipelineRunKind = "PipelineRun"
+)
+
 var types = map[schema.GroupVersionKind]resourcesemantics.GenericCRD{
 	// v1alpha1
 	v1alpha1.SchemeGroupVersion.WithKind("VerificationPolicy"): &v1alpha1.VerificationPolicy{},
 	v1alpha1.SchemeGroupVersion.WithKind("StepAction"):         &v1alpha1.StepAction{},
 	// v1beta1
-	v1beta1.SchemeGroupVersion.WithKind("Pipeline"):    &v1beta1.Pipeline{},
-	v1beta1.SchemeGroupVersion.WithKind("Task"):        &v1beta1.Task{},
-	v1beta1.SchemeGroupVersion.WithKind("TaskRun"):     &v1beta1.TaskRun{},
-	v1beta1.SchemeGroupVersion.WithKind("PipelineRun"): &v1beta1.PipelineRun{},
-	v1beta1.SchemeGroupVersion.WithKind("CustomRun"):   &v1beta1.CustomRun{},
-	v1beta1.SchemeGroupVersion.WithKind("StepAction"):  &v1beta1.StepAction{},
+	v1beta1.SchemeGroupVersion.WithKind("Pipeline"):      &v1beta1.Pipeline{},
+	v1beta1.SchemeGroupVersion.WithKind("Task"):          &v1beta1.Task{},
+	v1beta1.SchemeGroupVersion.WithKind(taskRunKind):     &v1beta1.TaskRun{},
+	v1beta1.SchemeGroupVersion.WithKind(pipelineRunKind): &v1beta1.PipelineRun{},
+	v1beta1.SchemeGroupVersion.WithKind("CustomRun"):     &v1beta1.CustomRun{},
+	v1beta1.SchemeGroupVersion.WithKind("StepAction"):    &v1beta1.StepAction{},
 	// v1
-	v1.SchemeGroupVersion.WithKind("Task"):        &v1.Task{},
-	v1.SchemeGroupVersion.WithKind("Pipeline"):    &v1.Pipeline{},
-	v1.SchemeGroupVersion.WithKind("TaskRun"):     &v1.TaskRun{},
-	v1.SchemeGroupVersion.WithKind("PipelineRun"): &v1.PipelineRun{},
+	v1.SchemeGroupVersion.WithKind("Task"):          &v1.Task{},
+	v1.SchemeGroupVersion.WithKind("Pipeline"):      &v1.Pipeline{},
+	v1.SchemeGroupVersion.WithKind(taskRunKind):     &v1.TaskRun{},
+	v1.SchemeGroupVersion.WithKind(pipelineRunKind): &v1.PipelineRun{},
 
 	// resolution
 	// v1alpha1
@@ -78,7 +88,10 @@ func newDefaultingAdmissionController(name string) func(context.Context, configm
 		// Decorate contexts with the current state of the config.
 		store := defaultconfig.NewStore(logging.FromContext(ctx).Named("config-store"))
 		store.WatchConfigs(cmw)
-		return defaulting.NewAdmissionController(ctx,
+		// Admission serves all namespaces, unlike the webhook's namespace-scoped secret informer.
+		perNamespaceConfig := nsconfig.NewDeferredPerNamespaceConfig(injection.WithNamespaceScope(ctx, ""), kubeclient.Get(ctx))
+
+		impl := defaulting.NewAdmissionController(ctx,
 
 			// Name of the resource webhook, it is the value of the environment variable WEBHOOK_ADMISSION_CONTROLLER_NAME
 			// default is "webhook.pipeline.tekton.dev"
@@ -90,15 +103,50 @@ func newDefaultingAdmissionController(name string) func(context.Context, configm
 			// The resources to validate and default.
 			types,
 
-			// A function that infuses the context passed to Validate/SetDefaults with custom metadata.
-			func(ctx context.Context) context.Context {
-				return store.ToContext(ctx)
-			},
+			// Config is attached by the wrapper, which has the decoded request.
+			nil,
 
 			// Whether to disallow unknown fields.
 			true,
 		)
+		return withAdmissionConfig(impl, store, perNamespaceConfig)
 	}
+}
+
+type admissionReconciler interface {
+	controller.Reconciler
+	reconciler.LeaderAware
+	webhook.AdmissionController
+	webhook.StatelessAdmissionController
+}
+
+type admissionConfig struct {
+	admissionReconciler
+	store              *defaultconfig.Store
+	perNamespaceConfig *nsconfig.PerNamespaceConfig
+}
+
+func withAdmissionConfig(impl *controller.Impl, store *defaultconfig.Store, perNamespaceConfig *nsconfig.PerNamespaceConfig) *controller.Impl {
+	// sharedmain discovers the admission handler and leader-election hooks on Reconciler.
+	impl.Reconciler = &admissionConfig{impl.Reconciler.(admissionReconciler), store, perNamespaceConfig}
+	return impl
+}
+
+func (a *admissionConfig) Admit(ctx context.Context, request *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
+	cfg := a.store.Load()
+	ctx = defaultconfig.ToContext(ctx, cfg)
+	if cfg.FeatureFlags.PerNamespaceConfiguration && request.Namespace != "" &&
+		(request.Kind.Kind == taskRunKind || request.Kind.Kind == pipelineRunKind) {
+		merged, err := a.perNamespaceConfig.MergeGlobalConfigWithLocal(ctx, request.Namespace)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return webhook.MakeErrorStatus("namespace config: %v", err)
+			}
+			logging.FromContext(ctx).Warnf("namespace config: %v", err)
+		}
+		ctx = merged
+	}
+	return a.admissionReconciler.Admit(ctx, request)
 }
 
 func newValidationAdmissionController(name string) func(context.Context, configmap.Watcher) *controller.Impl {
@@ -106,7 +154,9 @@ func newValidationAdmissionController(name string) func(context.Context, configm
 		// Decorate contexts with the current state of the config.
 		store := defaultconfig.NewStore(logging.FromContext(ctx).Named("config-store"))
 		store.WatchConfigs(cmw)
-		return validation.NewAdmissionController(ctx,
+		// Admission serves all namespaces, unlike the webhook's namespace-scoped secret informer.
+		perNamespaceConfig := nsconfig.NewDeferredPerNamespaceConfig(injection.WithNamespaceScope(ctx, ""), kubeclient.Get(ctx))
+		impl := validation.NewAdmissionController(ctx,
 
 			// Name of the validation webhook, it is based on the value of the environment variable WEBHOOK_ADMISSION_CONTROLLER_NAME
 			// default is "validation.webhook.pipeline.tekton.dev"
@@ -118,14 +168,13 @@ func newValidationAdmissionController(name string) func(context.Context, configm
 			// The resources to validate and default.
 			types,
 
-			// A function that infuses the context passed to Validate/SetDefaults with custom metadata.
-			func(ctx context.Context) context.Context {
-				return store.ToContext(ctx)
-			},
+			// Config is attached by the wrapper, which has the decoded request.
+			nil,
 
 			// Whether to disallow unknown fields.
 			true,
 		)
+		return withAdmissionConfig(impl, store, perNamespaceConfig)
 	}
 }
 
@@ -270,6 +319,8 @@ func main() {
 		log.Printf("Readiness and health check server listening on port %s", port)
 		log.Fatal(http.ListenAndServe(":"+port, mux)) // #nosec G114 -- see https://github.com/securego/gosec#available-rules
 	}()
+
+	ctx = nsconfig.WithSharedPerNamespaceConfig(ctx)
 
 	sharedmain.MainWithContext(ctx, serviceName,
 		certificates.NewController,
