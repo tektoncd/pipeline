@@ -720,8 +720,11 @@ func (c *Reconciler) stopSidecars(ctx context.Context, tr *v1.TaskRun) error {
 		if isConcurrentModificationError(err) {
 			return controller.NewRequeueAfter(time.Second)
 		}
+		// The TaskRun's steps have already completed at this point, so a failure
+		// to stop its sidecars must not change the result or start a new attempt.
+		// Return the error so the reconciler retries the stop with backoff.
 		logger.Errorf("Error stopping sidecars for TaskRun %q: %v", tr.Name, err)
-		tr.Status.MarkResourceFailed(v1.TaskRunReasonStopSidecarFailed, err)
+		return err
 	}
 	return nil
 }
