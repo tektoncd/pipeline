@@ -73,7 +73,12 @@ func (t *Task) Validate(ctx context.Context) *apis.FieldError {
 	errs = errs.Also(t.Spec.Validate(apis.WithinSpec(ctx)).ViaField("spec"))
 	// When a Task is created directly, instead of declared inline in a TaskRun or PipelineRun,
 	// we do not support propagated parameters. Validate that all params it uses are declared.
-	return errs.Also(ValidateUsageOfDeclaredParameters(ctx, t.Spec.Steps, t.Spec.Params).ViaField("spec"))
+	errs = errs.Also(ValidateUsageOfDeclaredParameters(ctx, t.Spec.Steps, t.Spec.Params).ViaField("spec"))
+	// When a Task is created directly, instead of declared inline in a TaskRun or PipelineRun,
+	// we do not support propagated workspaces. Validate that all workspace variable references
+	// (e.g. $(workspaces.foo.path)) refer to declared workspaces with valid properties.
+	errs = errs.Also(ValidateUsageOfDeclaredWorkspaces(&t.Spec).ViaField("spec"))
+	return errs
 }
 
 // Validate implements apis.Validatable
@@ -179,6 +184,25 @@ func validateDeclaredWorkspaces(workspaces []WorkspaceDeclaration, steps []Step,
 		mountPaths[mountPath] = struct{}{}
 	}
 	return errs
+}
+
+// ValidateUsageOfDeclaredWorkspaces validates that all workspace variable references
+// (e.g. $(workspaces.foo.path)) in the fields substituted at runtime (steps, stepTemplate,
+// sidecars, volumes and workspace mount paths) refer to workspaces declared in the Task
+// and use valid workspace properties (path, bound, claim, volume).
+func ValidateUsageOfDeclaredWorkspaces(ts *TaskSpec) *apis.FieldError {
+	declared := make([]string, 0, len(ts.Workspaces))
+	fields := []substitution.WorkspaceField{
+		{Name: "steps", Value: ts.Steps},
+		{Name: "stepTemplate", Value: ts.StepTemplate},
+		{Name: "sidecars", Value: ts.Sidecars},
+		{Name: "volumes", Value: ts.Volumes},
+	}
+	for i, w := range ts.Workspaces {
+		declared = append(declared, w.Name)
+		fields = append(fields, substitution.WorkspaceField{Name: fmt.Sprintf("workspaces[%d].mountPath", i), Value: w.MountPath})
+	}
+	return substitution.ValidateWorkspaceReferences(declared, fields...)
 }
 
 // validateWorkspaceUsages checks that all WorkspaceUsage objects in Steps
