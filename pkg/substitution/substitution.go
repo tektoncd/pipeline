@@ -189,6 +189,35 @@ func ValidateVariableReferenceIsIsolated(value, prefix string, vars sets.String)
 	return nil
 }
 
+const ttParamsPrefix = "tt.params"
+
+// pipelineTaskVariablePrefixes are the allowed prefixes for $(...) expressions
+// in PipelineTask params, when expressions, and matrix params.
+var pipelineTaskVariablePrefixes = sets.NewString(
+	"params", "tasks", "finally", "context", "workspaces", "results",
+	"credentials", "steps", "step", "artifacts", ttParamsPrefix,
+)
+
+// ValidateVariableSubstitutionPrefix returns an error if expression looks like a Tekton
+// variable reference (contains ".") but does not start with a known prefix.
+// Expressions without a "." such as "ls" from "$(ls)" are treated as shell command
+// substitution and are allowed.
+func ValidateVariableSubstitutionPrefix(expression string) *apis.FieldError {
+	if !strings.Contains(expression, ".") {
+		return nil
+	}
+	fields := strings.SplitN(expression, ".", 3)
+	if pipelineTaskVariablePrefixes.Has(fields[0]) ||
+		(len(fields) > 1 && pipelineTaskVariablePrefixes.Has(fields[0]+"."+fields[1]) &&
+			(fields[0]+"."+fields[1] != ttParamsPrefix || (len(fields) > 2 && fields[2] != ""))) {
+		return nil
+	}
+	return apis.ErrInvalidValue(
+		fmt.Sprintf("invalid variable reference %q, must start with a valid prefix: params, tasks, finally, context, workspaces, results, credentials, steps, step, artifacts, or tt.params; if you meant a shell variable, use ${VAR} instead", "$("+expression+")"),
+		"",
+	)
+}
+
 // ValidateWholeArrayOrObjectRefInStringVariable validates if a single string field uses references to the whole array/object appropriately
 // valid example: "$(params.myObject[*])"
 // invalid example: "$(params.name-not-exist[*])"

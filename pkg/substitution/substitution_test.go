@@ -1,6 +1,5 @@
 /*
 Copyright 2019 The Tekton Authors
-	"github.com/tektoncd/pipeline/pkg/substitution"
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -184,6 +183,50 @@ func TestValidateNoReferencesToUnknownVariables(t *testing.T) {
 
 			if d := cmp.Diff(tc.expectedError, got, cmp.AllowUnexported(apis.FieldError{})); d != "" {
 				t.Errorf("ValidateVariableP() error did not match expected error %s", diff.PrintWantGot(d))
+			}
+		})
+	}
+}
+
+func TestValidateVariableSubstitutionPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		expression    string
+		expectedError *apis.FieldError
+	}{{
+		name:       "shell command substitution",
+		expression: "ls",
+	}, {
+		name:       "params prefix",
+		expression: "params.foo",
+	}, {
+		name:       "results prefix",
+		expression: "results.foo.path",
+	}, {
+		name:       "credentials prefix",
+		expression: "credentials.path",
+	}, {
+		name:       "tt.params prefix",
+		expression: "tt.params.foo",
+	}, {
+		name:       "invalid dotted reference",
+		expression: "foo.bar",
+		expectedError: apis.ErrInvalidValue(
+			`invalid variable reference "$(foo.bar)", must start with a valid prefix: params, tasks, finally, context, workspaces, results, credentials, steps, step, artifacts, or tt.params; if you meant a shell variable, use ${VAR} instead`,
+			"",
+		),
+	}, {
+		name:       "incomplete tt.params reference",
+		expression: "tt.params",
+		expectedError: apis.ErrInvalidValue(
+			`invalid variable reference "$(tt.params)", must start with a valid prefix: params, tasks, finally, context, workspaces, results, credentials, steps, step, artifacts, or tt.params; if you meant a shell variable, use ${VAR} instead`,
+			"",
+		),
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := substitution.ValidateVariableSubstitutionPrefix(tc.expression)
+			if d := cmp.Diff(tc.expectedError, got, cmp.AllowUnexported(apis.FieldError{})); d != "" {
+				t.Errorf("ValidateVariableSubstitutionPrefix() error did not match expected error %s", diff.PrintWantGot(d))
 			}
 		})
 	}
