@@ -51,6 +51,12 @@ spec:
         app: tekton-pipelines-webhook
         version: "devel"
     spec:
+      # cmd/webhook/main.go leaves the webhook's drain window at the
+      # knative.dev/pkg default (network.DefaultDrainTimeout, 45s), so the
+      # container keeps serving in-flight admission requests for that long after
+      # SIGTERM. This budget must stay above it, or the kubelet SIGKILLs the
+      # container mid-drain and those requests fail with "EOF".
+      terminationGracePeriodSeconds: 60
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:

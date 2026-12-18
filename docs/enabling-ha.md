@@ -128,3 +128,12 @@ spec:
 ```
 
 Webhook replicas are configured to avoid being scheduled onto the same node by default, so that a single node disruption doesn't make all Webhook replicas unavailable.
+
+### Graceful Termination
+
+When a Webhook Pod is terminated, it stops reporting ready and keeps serving the admission requests it already accepted until it has seen no request for its drain window, which is 45 seconds. The Deployment sets `terminationGracePeriodSeconds` to 60 so that this drain finishes before the kubelet sends `SIGKILL`.
+
+The drain window must stay shorter than `terminationGracePeriodSeconds`. If it does not, the kubelet kills the container while requests are still in flight and the Kubernetes API server reports `failed calling webhook ...: EOF`, which surfaces as an intermittent failure to create or update Tekton resources during rollouts, node drains, and autoscaler scale-downs.
+
+If you patch the Webhook Deployment yourself, keep `terminationGracePeriodSeconds` greater than the drain window. Shrinking it back to the 30 second API default reintroduces the failures described above.
+
