@@ -671,6 +671,24 @@ func TestMakeTaskRunStatus_StepProvenance(t *testing.T) {
 }
 
 func TestMakeTaskRunStatus_StepArtifacts(t *testing.T) {
+	const mixedMessage = `[{"key":"/tekton/run/0/status/artifacts/provenance.json","value":"{\"inputs\":[{\"name\":\"source\",\"values\":[{\"uri\":\"git:source\"}]}],\"outputs\":[{\"name\":\"build-results\",\"values\":[{\"uri\":\"pkg:build\"}]}]}","type":5},{"key":"artifact-sbom","value":"{\"uri\":\"registry.example.com/sbom@sha256:abc\",\"digest\":{\"sha256\":\"abc\"},\"size\":123}","type":5}]`
+	mixedArtifacts := v1.Artifacts{
+		Inputs: []v1.Artifact{{
+			Name:   "source",
+			Values: []v1.ArtifactValue{{Uri: "git:source"}},
+		}},
+		Outputs: []v1.Artifact{{
+			Name:   "build-results",
+			Values: []v1.ArtifactValue{{Uri: "pkg:build"}},
+		}, {
+			Name: "sbom",
+			Values: []v1.ArtifactValue{{
+				Uri:    "registry.example.com/sbom@sha256:abc",
+				Digest: map[v1.Algorithm]string{"sha256": "abc"},
+				Size:   123,
+			}},
+		}},
+	}
 	for _, c := range []struct {
 		desc      string
 		podStatus corev1.PodStatus
@@ -678,6 +696,42 @@ func TestMakeTaskRunStatus_StepArtifacts(t *testing.T) {
 		tr        v1.TaskRun
 		want      v1.TaskRunStatus
 	}{
+		{
+			desc: "provenance and uploaded artifacts",
+			podStatus: corev1.PodStatus{
+				Phase: corev1.PodSucceeded,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name: "step-one",
+					State: corev1.ContainerState{
+						Terminated: &corev1.ContainerStateTerminated{Message: mixedMessage},
+					},
+				}},
+			},
+			tr: v1.TaskRun{
+				ObjectMeta: metav1.ObjectMeta{Name: "task-run", Namespace: "foo"},
+				Spec: v1.TaskRunSpec{
+					TaskSpec: &v1.TaskSpec{Steps: []v1.Step{{Name: "one"}}},
+				},
+			},
+			want: v1.TaskRunStatus{
+				Status: statusSuccess(),
+				TaskRunStatusFields: v1.TaskRunStatusFields{
+					Steps: []v1.StepState{{
+						ContainerState: corev1.ContainerState{
+							Terminated: &corev1.ContainerStateTerminated{Message: mixedMessage},
+						},
+						Name:      "one",
+						Container: "step-one",
+						Inputs:    mixedArtifacts.Inputs,
+						Outputs:   mixedArtifacts.Outputs,
+						Results:   []v1.TaskRunResult{},
+					}},
+					Artifacts:      &mixedArtifacts,
+					Sidecars:       []v1.SidecarState{},
+					CompletionTime: &metav1.Time{Time: time.Now()},
+				},
+			},
+		},
 		{
 			desc: "step artifacts result type",
 			podStatus: corev1.PodStatus{
@@ -805,10 +859,23 @@ func TestMakeTaskRunStatus_StepArtifacts(t *testing.T) {
 				}
 				return y != nil
 			})
-			if d := cmp.Diff(c.want, got, ignoreVolatileTime, ensureTimeNotNil); d != "" {
+			if d := cmp.Diff(c.want, got, ignoreVolatileTime, ensureTimeNotNil,
+				cmpopts.SortSlices(func(a, b v1.Artifact) bool { return a.Name < b.Name })); d != "" {
 				t.Errorf("Diff %s", diff.PrintWantGot(d))
 			}
 		})
+	}
+}
+
+func TestSetStepArtifactsValueFromTerminationMessageRunResult_InvalidProvenance(t *testing.T) {
+	var artifacts v1.Artifacts
+	err := setStepArtifactsValueFromTerminationMessageRunResult([]result.RunResult{{
+		Key:        "/tekton/run/0/status/artifacts/provenance.json",
+		Value:      "{",
+		ResultType: result.StepArtifactsResultType,
+	}}, &artifacts)
+	if err == nil {
+		t.Fatal("expected an error for malformed provenance")
 	}
 }
 
@@ -4814,6 +4881,107 @@ func Test_getFailureMessage_consistent_with_reason(t *testing.T) {
 			msg := getFailureMessage(logger, tt.pod)
 			if !strings.Contains(msg, tt.wantMsgPart) {
 				t.Errorf("getFailureMessage() = %q, want it to contain %q", msg, tt.wantMsgPart)
+			}
+		})
+	}
+}
+
+func TestApplyArtifactSubjectFromSpec(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		artifacts *v1.Artifacts
+		taskSpec  *v1.TaskSpec
+		want      *v1.Artifacts
+	}{
+		{
+			name:      "nil artifacts",
+			artifacts: nil,
+			taskSpec: &v1.TaskSpec{
+				Artifacts: &v1.ArtifactDeclarations{
+					Outputs: []v1.ArtifactDeclaration{{Name: "image", Subject: true}},
+				},
+			},
+			want: nil,
+		},
+		{
+			name: "nil taskspec",
+			artifacts: &v1.Artifacts{
+				Outputs: []v1.Artifact{{Name: "image", Values: []v1.ArtifactValue{{Uri: "gcr.io/img@sha256:abc"}}}},
+			},
+			taskSpec: nil,
+			want: &v1.Artifacts{
+				Outputs: []v1.Artifact{{Name: "image", Values: []v1.ArtifactValue{{Uri: "gcr.io/img@sha256:abc"}}}},
+			},
+		},
+		{
+			name: "taskspec with no artifacts declaration",
+			artifacts: &v1.Artifacts{
+				Outputs: []v1.Artifact{{Name: "image", Values: []v1.ArtifactValue{{Uri: "gcr.io/img@sha256:abc"}}}},
+			},
+			taskSpec: &v1.TaskSpec{},
+			want: &v1.Artifacts{
+				Outputs: []v1.Artifact{{Name: "image", Values: []v1.ArtifactValue{{Uri: "gcr.io/img@sha256:abc"}}}},
+			},
+		},
+		{
+			name: "no subject declarations",
+			artifacts: &v1.Artifacts{
+				Outputs: []v1.Artifact{{Name: "image", Values: []v1.ArtifactValue{{Uri: "gcr.io/img@sha256:abc"}}}},
+			},
+			taskSpec: &v1.TaskSpec{
+				Artifacts: &v1.ArtifactDeclarations{
+					Outputs: []v1.ArtifactDeclaration{{Name: "image"}},
+				},
+			},
+			want: &v1.Artifacts{
+				Outputs: []v1.Artifact{{Name: "image", Values: []v1.ArtifactValue{{Uri: "gcr.io/img@sha256:abc"}}}},
+			},
+		},
+		{
+			name: "subject applied to matching artifact",
+			artifacts: &v1.Artifacts{
+				Outputs: []v1.Artifact{{Name: "image", Values: []v1.ArtifactValue{{Uri: "gcr.io/img@sha256:abc"}}}},
+			},
+			taskSpec: &v1.TaskSpec{
+				Artifacts: &v1.ArtifactDeclarations{
+					Outputs: []v1.ArtifactDeclaration{{Name: "image", Subject: true}},
+				},
+			},
+			want: &v1.Artifacts{
+				Outputs: []v1.Artifact{{Name: "image", Subject: true, Values: []v1.ArtifactValue{{Uri: "gcr.io/img@sha256:abc"}}}},
+			},
+		},
+		{
+			name: "multiple outputs only matching one is subject",
+			artifacts: &v1.Artifacts{
+				Outputs: []v1.Artifact{
+					{Name: "source", Values: []v1.ArtifactValue{{Uri: "oci://registry/source@sha256:def"}}},
+					{Name: "image", Values: []v1.ArtifactValue{{Uri: "gcr.io/img@sha256:abc"}}},
+					{Name: "sbom", Values: []v1.ArtifactValue{{Uri: "oci://registry/sbom@sha256:ghi"}}},
+				},
+			},
+			taskSpec: &v1.TaskSpec{
+				Artifacts: &v1.ArtifactDeclarations{
+					Outputs: []v1.ArtifactDeclaration{
+						{Name: "source"},
+						{Name: "image", Subject: true},
+						{Name: "sbom"},
+					},
+				},
+			},
+			want: &v1.Artifacts{
+				Outputs: []v1.Artifact{
+					{Name: "source", Values: []v1.ArtifactValue{{Uri: "oci://registry/source@sha256:def"}}},
+					{Name: "image", Subject: true, Values: []v1.ArtifactValue{{Uri: "gcr.io/img@sha256:abc"}}},
+					{Name: "sbom", Values: []v1.ArtifactValue{{Uri: "oci://registry/sbom@sha256:ghi"}}},
+				},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			applyArtifactSubjectFromSpec(tc.artifacts, tc.taskSpec)
+			if d := cmp.Diff(tc.want, tc.artifacts); d != "" {
+				t.Errorf("applyArtifactSubjectFromSpec() mismatch (-want +got):\n%s", d)
 			}
 		})
 	}
