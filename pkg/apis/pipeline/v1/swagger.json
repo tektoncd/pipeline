@@ -1262,7 +1262,7 @@
       "properties": {
         "computeResources": {
           "description": "Compute resources to use for this TaskRun",
-          "$ref": "#/definitions/v1.ResourceRequirements"
+          "$ref": "#/definitions/v1.TaskRunComputeResources"
         },
         "metadata": {
           "$ref": "#/definitions/v1.PipelineTaskMetadata"
@@ -2141,6 +2141,41 @@
         }
       }
     },
+    "v1.TaskRunComputeResources": {
+      "description": "TaskRunComputeResources are the compute resources of a TaskRun.",
+      "type": "object",
+      "properties": {
+        "claims": {
+          "description": "Claims lists the names of resources, defined in spec.resourceClaims, that are used by this container.\n\nThis field depends on the DynamicResourceAllocation feature gate.\n\nThis field is immutable. It can only be set for containers.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.ResourceClaim"
+          },
+          "x-kubernetes-list-map-keys": [
+            "name"
+          ],
+          "x-kubernetes-list-type": "map"
+        },
+        "limits": {
+          "description": "Limits describes the maximum amount of compute resources allowed. More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/k8s.io.apimachinery.pkg.api.resource.Quantity"
+          }
+        },
+        "podLevel": {
+          "description": "PodLevel sets the resources on the Pod (Pod.spec.resources) instead of dividing the requests across the Steps. Steps run sequentially, so the running Step can use the whole budget. Requires the Kubernetes PodLevelResources feature.",
+          "type": "boolean"
+        },
+        "requests": {
+          "description": "Requests describes the minimum amount of compute resources required. If Requests is omitted for a container, it defaults to Limits if that is explicitly specified, otherwise to an implementation-defined value. Requests cannot exceed Limits. More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/k8s.io.apimachinery.pkg.api.resource.Quantity"
+          }
+        }
+      }
+    },
     "v1.TaskRunDebug": {
       "description": "TaskRunDebug defines the breakpoint config for a particular TaskRun",
       "type": "object",
@@ -2239,7 +2274,7 @@
       "properties": {
         "computeResources": {
           "description": "Compute resources to use for this TaskRun",
-          "$ref": "#/definitions/v1.ResourceRequirements"
+          "$ref": "#/definitions/v1.TaskRunComputeResources"
         },
         "debug": {
           "$ref": "#/definitions/v1.TaskRunDebug"

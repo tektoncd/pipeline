@@ -278,12 +278,12 @@ func TestPipelineRunConversion(t *testing.T) {
 								"foo": "bar",
 							},
 						},
-						ComputeResources: &corev1.ResourceRequirements{
+						ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 							Requests: corev1.ResourceList{
 								corev1.ResourceCPU:    resource.MustParse("2"),
 								corev1.ResourceMemory: resource.MustParse("2Gi"),
 							},
-						},
+						}},
 					},
 				},
 			},
