@@ -34,6 +34,22 @@ Artifacts provide a way to track the origin of data produced and consumed within
 
 Artifact storage is configured through a 4-level hierarchy. Each level inherits unset fields from the level below it, so you only need to specify the fields you want to override.
 
+Content artifacts uploaded to OCI use the repository layout
+`<oci-repository>/<TaskRun namespace>/<artifact name>`. For example, an artifact
+named `sbom` from namespace `team-a` with base repository
+`registry.example.com/tekton-artifacts` is stored under
+`registry.example.com/tekton-artifacts/team-a/sbom`. Registry permissions must
+separately enforce tenant access; namespace-prefixed paths alone do not provide
+access isolation. Reference artifact URIs are unchanged.
+
+Each uploaded OCI manifest receives a retention tag of the form
+`sha256-<full manifest digest hex>`. TaskRun status continues to use the immutable
+`@sha256:<manifest digest>` reference. Separate manifest tags prevent subsequent
+uploads from leaving earlier manifests untagged. They protect against
+untagged-manifest cleanup, but administrators must still configure registry
+retention policies to preserve artifacts for the required lifetime; tags do not
+prevent deletion by other retention rules.
+
 | Priority | Source | Scope |
 |----------|--------|-------|
 | 1 (highest) | PipelineRun annotations | Per-PipelineRun |

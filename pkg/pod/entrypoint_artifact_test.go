@@ -37,7 +37,7 @@ func TestArtifactEntrypointArgs(t *testing.T) {
 	repository := "registry:5000/artifacts"
 	insecure := true
 
-	args := artifactEntrypointArgs(taskSpec, "oci", repository, insecure, 0, ArtifactProvenance{})
+	args := artifactEntrypointArgs(taskSpec, "oci", repository, insecure, 0, ArtifactProvenance{Namespace: "team-a"})
 
 	// Should contain -artifact_outputs flag with correct JSON
 	found := false
@@ -62,7 +62,7 @@ func TestArtifactEntrypointArgs(t *testing.T) {
 			if parsed[0]["mediaType"] != "application/vnd.cyclonedx+json" {
 				t.Errorf("expected mediaType, got %v", parsed[0]["mediaType"])
 			}
-			if parsed[0]["repository"] != "registry:5000/artifacts/sbom" {
+			if parsed[0]["repository"] != "registry:5000/artifacts/team-a/sbom" {
 				t.Errorf("expected repository, got %v", parsed[0]["repository"])
 			}
 		}
@@ -82,6 +82,55 @@ func TestArtifactEntrypointArgs_NoArtifacts(t *testing.T) {
 	args := artifactEntrypointArgs(taskSpec, "oci", "registry:5000/artifacts", false, 0, ArtifactProvenance{})
 	if len(args) != 0 {
 		t.Errorf("expected empty args for task without artifacts, got %v", args)
+	}
+}
+
+func TestArtifactEntrypointArgs_NamespacedRepositories(t *testing.T) {
+	for _, namespace := range []string{"team-a", "team-b"} {
+		for _, repository := range []string{"registry:5000/artifacts", "registry:5000/artifacts/", ""} {
+			t.Run(namespace+"/"+repository, func(t *testing.T) {
+				taskSpec := &v1.TaskSpec{
+					Artifacts: &v1.ArtifactDeclarations{
+						Outputs: []v1.ArtifactDeclaration{
+							{Name: "sbom"},
+							{Name: "report", Type: v1.ArtifactTypeContent},
+							{Name: "image", Type: v1.ArtifactTypeReference},
+						},
+					},
+				}
+				args := artifactEntrypointArgs(taskSpec, "oci", repository, false, 0, ArtifactProvenance{Namespace: namespace})
+				var outputs []struct {
+					Name       string `json:"name"`
+					Path       string `json:"path"`
+					Repository string `json:"repository"`
+				}
+				for i, arg := range args {
+					if arg == "-artifact_outputs" && i+1 < len(args) {
+						if err := json.Unmarshal([]byte(args[i+1]), &outputs); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				if len(outputs) != 3 {
+					t.Fatalf("got %d outputs, want 3", len(outputs))
+				}
+				for _, output := range outputs {
+					wantRepository := ""
+					wantPath := pipeline.ArtifactsDir + "/outputs/" + output.Name
+					if output.Name == "image" {
+						wantPath += ".uri"
+					} else if repository != "" {
+						wantRepository = "registry:5000/artifacts/" + namespace + "/" + output.Name
+					}
+					if output.Repository != wantRepository {
+						t.Errorf("%s repository = %q, want %q", output.Name, output.Repository, wantRepository)
+					}
+					if output.Path != wantPath {
+						t.Errorf("%s path = %q, want %q", output.Name, output.Path, wantPath)
+					}
+				}
+			})
+		}
 	}
 }
 

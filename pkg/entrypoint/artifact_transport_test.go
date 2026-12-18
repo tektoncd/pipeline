@@ -29,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/registry"
@@ -957,6 +958,104 @@ func TestExtractTarGz_SkipsSymlinks(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(dstDir, "rel-link")); !os.IsNotExist(err) {
 		t.Error("rel-link symlink should not have been created")
+	}
+}
+
+func TestCreateTarGzBuffer_SymlinkEscapeRejected(t *testing.T) {
+	srcDir := t.TempDir()
+
+	if err := os.WriteFile(filepath.Join(srcDir, "safe.txt"), []byte("safe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a file outside the artifact directory
+	outsideDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outsideDir, "secret.txt"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlink pointing outside the artifact directory
+	if err := os.Symlink(filepath.Join(outsideDir, "secret.txt"), filepath.Join(srcDir, "escape-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := createTarGzBuffer(srcDir)
+	if err == nil {
+		t.Fatal("expected error for symlink escaping artifact directory")
+	}
+	if !strings.Contains(err.Error(), "outside artifact directory") {
+		t.Errorf("expected 'outside artifact directory' in error, got: %v", err)
+	}
+}
+
+func TestCreateTarGzBuffer_SkipsFIFO(t *testing.T) {
+	srcDir := t.TempDir()
+
+	if err := os.WriteFile(filepath.Join(srcDir, "regular.txt"), []byte("content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a FIFO (named pipe)
+	fifoPath := filepath.Join(srcDir, "pipe")
+	if err := syscall.Mkfifo(fifoPath, 0o644); err != nil {
+		t.Skipf("cannot create FIFO: %v", err)
+	}
+
+	buf, err := createTarGzBuffer(srcDir)
+	if err != nil {
+		t.Fatalf("createTarGzBuffer() should skip FIFO, got error: %v", err)
+	}
+
+	dstDir := t.TempDir()
+	if err := extractTarGz(buf, dstDir); err != nil {
+		t.Fatalf("extractTarGz() error = %v", err)
+	}
+
+	// Regular file should be present
+	if _, err := os.Stat(filepath.Join(dstDir, "regular.txt")); err != nil {
+		t.Errorf("regular.txt should exist: %v", err)
+	}
+
+	// FIFO should not be in the archive
+	if _, err := os.Lstat(filepath.Join(dstDir, "pipe")); !os.IsNotExist(err) {
+		t.Error("FIFO should not be included in the archive")
+	}
+}
+
+func TestOpenAndArchiveFile_SkipsFIFO(t *testing.T) {
+	dir := t.TempDir()
+
+	fifoPath := filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(fifoPath, 0o644); err != nil {
+		t.Skipf("cannot create FIFO: %v", err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+
+	// openAndArchiveFile should skip the FIFO via fstat, not block.
+	if err := openAndArchiveFile(tw, root, "pipe"); err != nil {
+		t.Fatalf("openAndArchiveFile() should skip FIFO, got error: %v", err)
+	}
+
+	tw.Close()
+	gw.Close()
+
+	// Archive should be empty (no entries written).
+	gr, err := gzip.NewReader(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(gr)
+	if _, err := tr.Next(); err == nil {
+		t.Error("expected no tar entries for a FIFO-only directory")
 	}
 }
 

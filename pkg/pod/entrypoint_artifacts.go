@@ -96,7 +96,7 @@ func artifactEntrypointArgs(taskSpec *v1.TaskSpec, backend string, ociRepository
 				// unset rather than building a broken "/<name>" path.
 				out.Path = filepath.Join(pipeline.ArtifactsDir, "outputs", decl.Name)
 				if ociRepository != "" {
-					out.Repository = fmt.Sprintf("%s/%s", ociRepository, decl.Name)
+					out.Repository = fmt.Sprintf("%s/%s/%s", strings.TrimRight(ociRepository, "/"), provenance.Namespace, decl.Name)
 				}
 				out.MediaType = decl.MediaType
 			}

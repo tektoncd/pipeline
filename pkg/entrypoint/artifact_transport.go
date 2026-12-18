@@ -33,6 +33,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	pipelinev1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1/types"
 	"github.com/tektoncd/pipeline/pkg/artifactstorage"
@@ -300,12 +301,24 @@ func verifyDigest(data []byte, expectedDigest map[string]string) error {
 }
 
 // createTarGzBuffer creates a tar.gz archive of the directory at path into a buffer.
+// Containment is enforced by os.OpenRoot; file types are verified via fstat
+// on the opened fd to prevent blocking on a substituted FIFO.
+// Internal file symlinks are resolved and archived as regular files.
+// Internal directory symlinks are skipped to avoid cycles.
+// External symlinks (escaping the root) are rejected.
+// Non-regular entries (FIFO, device, socket) are skipped with a log warning.
 func createTarGzBuffer(path string) (*bytes.Buffer, error) {
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, fmt.Errorf("opening artifact directory: %w", err)
+	}
+	defer root.Close()
+
 	var buf bytes.Buffer
 	gw := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gw)
 
-	err := filepath.Walk(path, func(file string, fi os.FileInfo, err error) error {
+	err = filepath.Walk(path, func(file string, fi os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -319,41 +332,41 @@ func createTarGzBuffer(path string) (*bytes.Buffer, error) {
 		}
 
 		if fi.Mode()&os.ModeSymlink != 0 {
-			resolved, err := filepath.EvalSymlinks(file)
-			if err != nil {
-				return err
+			// root.Stat follows symlinks with kernel-enforced
+			// containment: returns an error if the target escapes.
+			targetInfo, statErr := root.Stat(rel)
+			if statErr != nil {
+				return fmt.Errorf("symlink %q: target is outside artifact directory or cannot be resolved: %w", rel, statErr)
 			}
-			fi, err = os.Stat(resolved)
-			if err != nil {
-				return err
-			}
-			if fi.IsDir() {
+
+			if targetInfo.IsDir() {
+				slog.Warn("Skipping symlink to directory in artifact output directory", slog.String("path", rel))
 				return nil
 			}
-		}
 
-		header, err := tar.FileInfoHeader(fi, "")
-		if err != nil {
-			return err
-		}
-		header.Name = rel
+			if !targetInfo.Mode().IsRegular() {
+				slog.Warn("Skipping symlink to non-regular file in artifact output directory", slog.String("path", rel), slog.String("type", targetInfo.Mode().Type().String()))
+				return nil
+			}
 
-		if err := tw.WriteHeader(header); err != nil {
-			return err
+			return openAndArchiveFile(tw, root, rel)
 		}
 
 		if fi.IsDir() {
+			header, hdrErr := tar.FileInfoHeader(fi, "")
+			if hdrErr != nil {
+				return hdrErr
+			}
+			header.Name = rel
+			return tw.WriteHeader(header)
+		}
+
+		if !fi.Mode().IsRegular() {
+			slog.Warn("Skipping non-regular file in artifact output directory", slog.String("path", rel), slog.String("type", fi.Mode().Type().String()))
 			return nil
 		}
 
-		f, err := os.Open(file) //nolint:gosec // path is within the artifact output dir owned by this pod, not user-controlled input
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-
-		_, err = io.Copy(tw, f)
-		return err
+		return openAndArchiveFile(tw, root, rel)
 	})
 	if err != nil {
 		return nil, err
@@ -367,6 +380,38 @@ func createTarGzBuffer(path string) (*bytes.Buffer, error) {
 	}
 
 	return &buf, nil
+}
+
+// openAndArchiveFile opens rel via root with O_NONBLOCK (preventing
+// blocks on FIFOs), verifies via fstat that the opened fd is a regular
+// file, and writes it into tw.
+func openAndArchiveFile(tw *tar.Writer, root *os.Root, rel string) error {
+	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		slog.Warn("Skipping file: not regular after open",
+			slog.String("path", rel), slog.String("type", fi.Mode().Type().String()))
+		return nil
+	}
+
+	header, err := tar.FileInfoHeader(fi, "")
+	if err != nil {
+		return err
+	}
+	header.Name = rel
+	if err := tw.WriteHeader(header); err != nil {
+		return err
+	}
+	_, err = io.Copy(tw, f)
+	return err
 }
 
 // extractTarGz decompresses a gzip stream and extracts the tar entries to dst.

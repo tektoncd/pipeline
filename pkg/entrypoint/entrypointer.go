@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"os"
@@ -1088,10 +1089,19 @@ func mapUploadContextError(ctx context.Context, uploadErr error, artifactName st
 // It hashes each file's relative path and full contents so that any change
 // — including overwrites that preserve size and modification time (e.g.
 // cp -p) — produces a different fingerprint.
-// An error is returned if any file or directory entry cannot be read, so the
-// caller can treat the directory as changed rather than silently skipping
-// unreadable artifacts.
+// Containment is enforced by os.OpenRoot; file types are verified via fstat
+// on the opened fd to prevent blocking on a substituted FIFO.
+// Internal file symlinks are resolved and their target content is hashed.
+// Internal directory symlinks are skipped. External symlinks are rejected.
+// Non-regular entries (FIFO, device, socket) are skipped with a log warning.
+// An error is returned if any regular file cannot be read.
 func dirFingerprint(dir string) (string, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", fmt.Errorf("opening artifact directory: %w", err)
+	}
+	defer root.Close()
+
 	h := sha256.New()
 	var walkErr error
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
@@ -1102,14 +1112,57 @@ func dirFingerprint(dir string) (string, error) {
 		if d.IsDir() {
 			return nil
 		}
+
 		rel, _ := filepath.Rel(dir, path)
-		content, readErr := os.ReadFile(path) //nolint:gosec // path is within the artifact output dir owned by this pod
-		if readErr != nil {
-			walkErr = fmt.Errorf("reading %s: %w", path, readErr)
+
+		if d.Type()&os.ModeSymlink != 0 {
+			// root.Stat follows symlinks with kernel-enforced
+			// containment: returns an error if the target escapes.
+			targetInfo, statErr := root.Stat(rel)
+			if statErr != nil {
+				walkErr = fmt.Errorf("symlink %q: target is outside artifact directory or cannot be resolved: %w", rel, statErr)
+				return nil
+			}
+
+			if targetInfo.IsDir() {
+				slog.Warn("Skipping symlink to directory in artifact output directory", slog.String("path", rel))
+				return nil
+			}
+
+			if !targetInfo.Mode().IsRegular() {
+				slog.Warn("Skipping symlink to non-regular file in artifact output directory", slog.String("path", rel), slog.String("type", targetInfo.Mode().Type().String()))
+				return nil
+			}
+		} else if !d.Type().IsRegular() {
+			slog.Warn("Skipping non-regular file in artifact output directory", slog.String("path", rel), slog.String("type", d.Type().String()))
 			return nil
 		}
+
+		// Open via root (containment) with O_NONBLOCK (won't block
+		// if a FIFO was substituted), then fstat to verify regular.
+		f, openErr := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if openErr != nil {
+			walkErr = fmt.Errorf("opening %s: %w", path, openErr)
+			return nil
+		}
+		defer f.Close()
+
+		fi, fstatErr := f.Stat()
+		if fstatErr != nil {
+			walkErr = fmt.Errorf("stat %s: %w", path, fstatErr)
+			return nil
+		}
+		if !fi.Mode().IsRegular() {
+			slog.Warn("Skipping file: not regular after open",
+				slog.String("path", rel), slog.String("type", fi.Mode().Type().String()))
+			return nil
+		}
+
 		fmt.Fprintf(h, "%s\x00", rel)
-		h.Write(content)
+		if _, copyErr := io.Copy(h, f); copyErr != nil {
+			walkErr = fmt.Errorf("reading %s: %w", path, copyErr)
+			return nil
+		}
 		h.Write([]byte{0})
 		return nil
 	})

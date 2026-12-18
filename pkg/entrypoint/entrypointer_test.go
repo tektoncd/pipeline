@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -2948,6 +2949,131 @@ func TestDirFingerprint(t *testing.T) {
 	}
 	if fp1 != fp2 {
 		t.Errorf("fingerprint of missing dir should be stable, got %s and %s", fp1, fp2)
+	}
+}
+
+func TestDirFingerprint_SkipsFIFO(t *testing.T) {
+	dir := t.TempDir()
+
+	if err := os.WriteFile(filepath.Join(dir, "regular.txt"), []byte("content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fifoPath := filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(fifoPath, 0o644); err != nil {
+		t.Skipf("cannot create FIFO: %v", err)
+	}
+
+	fp, err := dirFingerprint(dir)
+	if err != nil {
+		t.Fatalf("dirFingerprint should skip FIFO, got error: %v", err)
+	}
+	if fp == "" {
+		t.Fatal("expected non-empty fingerprint")
+	}
+
+	// Fingerprint should match a directory without the FIFO.
+	dirNoFIFO := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dirNoFIFO, "regular.txt"), []byte("content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fpNoFIFO, err := dirFingerprint(dirNoFIFO)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp != fpNoFIFO {
+		t.Errorf("FIFO should not affect fingerprint: with=%s without=%s", fp, fpNoFIFO)
+	}
+}
+
+func TestDirFingerprint_SymlinkInternal(t *testing.T) {
+	dir := t.TempDir()
+
+	if err := os.WriteFile(filepath.Join(dir, "real.txt"), []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real.txt", filepath.Join(dir, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	fp, err := dirFingerprint(dir)
+	if err != nil {
+		t.Fatalf("dirFingerprint should include internal file symlinks, got error: %v", err)
+	}
+	if fp == "" {
+		t.Fatal("expected non-empty fingerprint")
+	}
+
+	// Fingerprint should differ from a directory with only the real file
+	// (the symlink adds another path+content entry to the hash).
+	dirNoLink := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dirNoLink, "real.txt"), []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fpNoLink, err := dirFingerprint(dirNoLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp == fpNoLink {
+		t.Error("internal file symlink should change the fingerprint")
+	}
+}
+
+func TestDirFingerprint_SymlinkExternal(t *testing.T) {
+	dir := t.TempDir()
+
+	if err := os.WriteFile(filepath.Join(dir, "safe.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	outsideDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outsideDir, "secret.txt"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outsideDir, "secret.txt"), filepath.Join(dir, "escape")); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := dirFingerprint(dir)
+	if err == nil {
+		t.Fatal("expected error for external symlink in dirFingerprint")
+	}
+}
+
+func TestDirFingerprint_SymlinkToDirectory(t *testing.T) {
+	dir := t.TempDir()
+
+	subDir := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "file.txt"), []byte("nested"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("sub", filepath.Join(dir, "link-sub")); err != nil {
+		t.Fatal(err)
+	}
+
+	fp, err := dirFingerprint(dir)
+	if err != nil {
+		t.Fatalf("dirFingerprint should skip directory symlinks, got error: %v", err)
+	}
+
+	// Fingerprint should match a directory without the symlink.
+	dirNoLink := t.TempDir()
+	subDir2 := filepath.Join(dirNoLink, "sub")
+	if err := os.MkdirAll(subDir2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir2, "file.txt"), []byte("nested"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fpNoLink, err := dirFingerprint(dirNoLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp != fpNoLink {
+		t.Errorf("directory symlink should not affect fingerprint: with=%s without=%s", fp, fpNoLink)
 	}
 }
 
