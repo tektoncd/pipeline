@@ -54,49 +54,56 @@ func prepareResolution(ctx context.Context, resolver Resolver, key string, spec 
 	return defaultMaximumResolutionDuration, nil
 }
 
+// resolveResult carries the single terminal outcome of a resolver worker
+// goroutine: either err is set or resource is set, never both.
+type resolveResult struct {
+	resource ResolvedResource
+	err      error
+}
+
 // executeResolution invokes and validates a resolver without persisting its
 // result. The caller is responsible for adding request-scoped values to ctx.
 func executeResolution(ctx context.Context, resolver Resolver, key string, spec *v1beta1.ResolutionRequestSpec, timeout time.Duration) (ResolvedResource, error) {
 	resolutionCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	errChan := make(chan error, 1)
-	resourceChan := make(chan ResolvedResource, 1)
+	resultChan := make(chan resolveResult, 1)
 	go func() {
-		if err := resolver.Validate(resolutionCtx, spec); err != nil {
-			errChan <- &resolutioncommon.InvalidRequestError{
-				ResolutionRequestKey: key,
-				Message:              err.Error(),
-			}
-			return
-		}
-
-		resource, err := resolver.Resolve(resolutionCtx, spec)
-		if err != nil {
-			errChan <- &resolutioncommon.GetResourceError{
-				ResolverName: resolver.GetName(resolutionCtx),
-				Key:          key,
-				Original:     err,
-			}
-			return
-		}
-		if err := ValidateResolvedResource(resource); err != nil {
-			errChan <- &resolutioncommon.GetResourceError{
-				ResolverName: resolver.GetName(resolutionCtx),
-				Key:          key,
-				Original:     fmt.Errorf("resolved resource validation error: %w", err),
-			}
-			return
-		}
-		resourceChan <- resource
+		resultChan <- asyncResolve(resolutionCtx, resolver, key, spec)
 	}()
 
 	select {
-	case err := <-errChan:
-		return nil, err
+	case res := <-resultChan:
+		return res.resource, res.err
 	case <-resolutionCtx.Done():
 		return nil, resolutionCtx.Err()
-	case resource := <-resourceChan:
-		return resource, nil
 	}
+}
+
+// asyncResolve validates and resolves off the reconcile path and returns
+// exactly one result so the worker goroutine cannot send twice.
+func asyncResolve(ctx context.Context, resolver Resolver, key string, spec *v1beta1.ResolutionRequestSpec) resolveResult {
+	validationError := resolver.Validate(ctx, spec)
+	if validationError != nil {
+		return resolveResult{err: &resolutioncommon.InvalidRequestError{
+			ResolutionRequestKey: key,
+			Message:              validationError.Error(),
+		}}
+	}
+	resource, resolveErr := resolver.Resolve(ctx, spec)
+	if resolveErr != nil {
+		return resolveResult{err: &resolutioncommon.GetResourceError{
+			ResolverName: resolver.GetName(ctx),
+			Key:          key,
+			Original:     resolveErr,
+		}}
+	}
+	if err := ValidateResolvedResource(resource); err != nil {
+		return resolveResult{err: &resolutioncommon.GetResourceError{
+			ResolverName: resolver.GetName(ctx),
+			Key:          key,
+			Original:     fmt.Errorf("resolved resource validation error: %w", err),
+		}}
+	}
+	return resolveResult{resource: resource}
 }
