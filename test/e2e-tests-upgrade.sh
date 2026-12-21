@@ -82,14 +82,20 @@ header "Create resources at previous release version"
 kubectl create namespace upgrade
 trap "kubectl delete namespace upgrade" EXIT
 kubectl create -f ./test/upgrade/simpleResources.yaml || fail_test
+action_before=$(kubectl get stepactions.v1beta1.tekton.dev simple-action -n upgrade -o jsonpath='{.metadata.uid} {.spec}')
 
 # Upgrade to the current release.
 header "Upgrade to the current release of Tekton pipeline"
 install_pipeline_crd
 
+header "Verify the existing StepAction through the v1 API"
+action_after=$(kubectl get stepactions.v1.tekton.dev simple-action -n upgrade -o jsonpath='{.metadata.uid} {.spec}')
+diff -u <(echo "$action_before") <(echo "$action_after") || fail_test
+
 # Create runs from the Task and Pipeline resources created at the previous release version
 header "Creating TaskRuns and PipelineRuns referencing existing Tasks and Pipelines"
 kubectl create -f ./test/upgrade/simpleRuns.yaml || fail_test
+kubectl wait -n upgrade --for=condition=Succeeded taskrun/simple-taskrun --timeout=3m || fail_test
 
 # Run the post-integration tests. We do not need to install the resources again, since
 # they are installed before the upgrade. We verify if they still work, after going through

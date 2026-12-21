@@ -1,3 +1,13 @@
+apiVersion: tekton.dev/v1beta1
+kind: StepAction
+metadata:
+  name: simple-action
+  namespace: upgrade
+spec:
+  image: mirror.gcr.io/alpine
+  command: ["echo"]
+  args: ["hello"]
+---
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
@@ -9,6 +19,9 @@ spec:
       type: string
       default: "response"
   steps:
+  - name: run-action
+    ref:
+      name: simple-action
   - name: echo-param
     image: mirror.gcr.io/alpine
     script: |
