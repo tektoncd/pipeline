@@ -9890,18 +9890,20 @@ status:
 					Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"},
 				},
 			}
-			switch tc.failureReason {
-			case v1.TaskRunReasonInitContainerFailed:
+			switch {
+			case tc.failureReason == v1.TaskRunReasonInitContainerFailed:
 				pod.Status.InitContainerStatuses = []corev1.ContainerStatus{failedContainer}
-			case v1.TaskRunReasonInitContainerOOM:
+			case tc.failureReason == v1.TaskRunReasonInitContainerOOM:
 				failedContainer.State.Terminated.ExitCode = 137
 				failedContainer.State.Terminated.Reason = "OOMKilled"
 				pod.Status.InitContainerStatuses = []corev1.ContainerStatus{failedContainer}
-			case v1.TaskRunReasonPodEvicted:
+			case tc.failureReason == v1.TaskRunReasonPodEvicted:
 				pod.Status.Reason = "Evicted"
-			case v1.TaskRunReasonStepFailed:
+			case tc.failureReason == v1.TaskRunReasonStepFailed:
 				failedContainer.Name = "step-simple-step"
 				pod.Status.ContainerStatuses = []corev1.ContainerStatus{failedContainer}
+			default:
+				t.Fatalf("unsupported pod failure reason %q", tc.failureReason)
 			}
 
 			featureFlagData := map[string]string{}
