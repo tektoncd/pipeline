@@ -734,11 +734,15 @@ func (c *Reconciler) emitReconcileEvents(ctx context.Context, tr *v1.TaskRun, be
 
 	afterCondition := tr.Status.GetCondition(apis.ConditionSucceeded)
 	var rescheduleErr error
-	if afterCondition.IsFalse() && !tr.IsCancelled() && isReschedulableFailure(afterCondition.Reason) {
+	if beforeCondition != nil && beforeCondition.IsUnknown() && afterCondition.IsFalse() && !tr.IsCancelled() && isReschedulableFailure(afterCondition.Reason) {
 		cfg := config.FromContextOrDefaults(ctx)
 		if cfg.FeatureFlags.EnablePodRescheduling {
 			if rescheduled, err := c.rescheduleTaskRunPod(ctx, tr); err != nil {
 				logger.Errorf("Failed to reschedule pod for TaskRun %q: %v", tr.Name, err)
+				// Leave the run active so the controller can retry the pod operation.
+				tr.Status.CompletionTime = nil
+				tr.Status.MarkResourceOngoing(v1.TaskRunReason(beforeCondition.Reason), beforeCondition.Message)
+				afterCondition = tr.Status.GetCondition(apis.ConditionSucceeded)
 				rescheduleErr = err
 			} else if rescheduled {
 				afterCondition = tr.Status.GetCondition(apis.ConditionSucceeded)
