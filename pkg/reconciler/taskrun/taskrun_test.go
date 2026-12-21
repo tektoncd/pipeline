@@ -3215,7 +3215,7 @@ status:
 	}
 }
 
-func TestReconcilePodFailuresWithEventMessage(t *testing.T) {
+func TestReconcilePodFailuresWithMatchingEventMessage(t *testing.T) {
 	taskRun := parse.MustParseV1TaskRun(t, `
 metadata:
   name: test-imagepull-event
@@ -3242,30 +3242,50 @@ status:
 	d := test.Data{
 		TaskRuns: []*v1.TaskRun{taskRun},
 		Pods: []*corev1.Pod{{
-			ObjectMeta: metav1.ObjectMeta{Name: "pod-1", Namespace: "foo"},
+			ObjectMeta: metav1.ObjectMeta{Name: "pod-1", Namespace: "foo", UID: "current-pod"},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{
+				{Name: "step-unnamed-0", Image: "registry.example.com/private:v1"},
+				{Name: "sidecar-cache", Image: "registry.example.com/cache:v1"},
+			}},
 		}},
 	}
 	testAssets, cancel := getTaskRunController(t, d)
 	defer cancel()
 
-	// Create a pod event that mimics what kubelet would produce
-	_, err := testAssets.Clients.Kube.CoreV1().Events("foo").Create(testAssets.Ctx, &corev1.Event{
+	matching := corev1.Event{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "pod-1.image-pull-failed",
 			Namespace: "foo",
 		},
 		InvolvedObject: corev1.ObjectReference{
-			Name: "pod-1",
-			Kind: "Pod",
+			Name:      "pod-1",
+			Namespace: "foo",
+			Kind:      "Pod",
+			UID:       "current-pod",
+			FieldPath: "spec.containers{step-unnamed-0}",
 		},
 		Reason:        "Failed",
 		Message:       `Failed to pull image "registry.example.com/private:v1": rpc error: code = Unknown desc = unauthorized: authentication required`,
-		LastTimestamp: metav1.Now(),
+		LastTimestamp: metav1.NewTime(time.Unix(1, 0)),
 		Type:          "Warning",
 		Source:        corev1.EventSource{Component: "kubelet"},
-	}, metav1.CreateOptions{})
-	if err != nil {
-		t.Fatalf("Failed to create test event: %v", err)
+	}
+	otherContainer := *matching.DeepCopy()
+	otherContainer.Name += "-sidecar"
+	otherContainer.InvolvedObject.FieldPath = "spec.containers{sidecar-cache}"
+	otherContainer.Message = `Failed to pull image "registry.example.com/cache:v1": manifest unknown`
+	otherContainer.LastTimestamp = metav1.NewTime(time.Unix(2, 0))
+
+	previousPod := *matching.DeepCopy()
+	previousPod.Name += "-previous-pod"
+	previousPod.InvolvedObject.UID = "previous-pod"
+	previousPod.Message = `Failed to pull image "registry.example.com/private:v1": rate limit exceeded`
+	previousPod.LastTimestamp = metav1.NewTime(time.Unix(3, 0))
+
+	for _, event := range []corev1.Event{matching, otherContainer, previousPod} {
+		if _, err := testAssets.Clients.Kube.CoreV1().Events("foo").Create(testAssets.Ctx, &event, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("Failed to create test event: %v", err)
+		}
 	}
 
 	if err := testAssets.Controller.Reconciler.Reconcile(testAssets.Ctx, getRunName(taskRun)); err != nil {
@@ -3283,6 +3303,11 @@ status:
 	}
 	if !strings.Contains(condition.Message, "unauthorized: authentication required") {
 		t.Errorf("Expected condition message to contain the event message with registry error details, got: %s", condition.Message)
+	}
+	for _, unwanted := range []string{"manifest unknown", "rate limit exceeded"} {
+		if strings.Contains(condition.Message, unwanted) {
+			t.Errorf("Expected condition message to exclude %q, got: %s", unwanted, condition.Message)
+		}
 	}
 	if !strings.Contains(condition.Message, "The most recent event message") {
 		t.Errorf("Expected condition message to include event forwarding prefix, got: %s", condition.Message)

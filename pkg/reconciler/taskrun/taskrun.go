@@ -538,6 +538,7 @@ func (c *Reconciler) checkPodFailed(ctx context.Context, tr *v1.TaskRun) (bool, 
 			tr,
 			step.Waiting,
 			step.Name,
+			step.Container,
 			step.ImageID,
 			"step",
 		)
@@ -560,6 +561,7 @@ func (c *Reconciler) checkPodFailed(ctx context.Context, tr *v1.TaskRun) (bool, 
 			tr,
 			sidecar.Waiting,
 			sidecar.Name,
+			sidecar.Container,
 			sidecar.ImageID,
 			"sidecar",
 		)
@@ -576,6 +578,7 @@ func (c *Reconciler) checkContainerFailure(
 	tr *v1.TaskRun,
 	waiting *corev1.ContainerStateWaiting,
 	name,
+	container,
 	imageID,
 	containerType string,
 ) (bool, v1.TaskRunReason, string) {
@@ -601,7 +604,7 @@ func (c *Reconciler) checkContainerFailure(
 		}
 		// ImagePullBackOff timeout exceeded or not configured
 		message := fmt.Sprintf(`the %s %q in TaskRun %q failed to pull the image %q. The pod errored with the message: "%s."`, containerType, name, tr.Name, imageID, waiting.Message)
-		if eventMsg := c.getImagePullEventMessage(ctx, tr); eventMsg != "" {
+		if eventMsg := c.getImagePullEventMessage(ctx, tr, container); eventMsg != "" {
 			message += fmt.Sprintf(` The most recent event message: "%s."`, eventMsg)
 		}
 		return true, v1.TaskRunReasonImagePullFailed, message
@@ -638,7 +641,7 @@ func (c *Reconciler) checkContainerFailure(
 	// Handle InvalidImageName (unrecoverable error)
 	if waiting.Reason == InvalidImageName {
 		message := fmt.Sprintf(`the %s %q in TaskRun %q failed to pull the image %q. The pod errored with the message: "%s."`, containerType, name, tr.Name, imageID, waiting.Message)
-		if eventMsg := c.getImagePullEventMessage(ctx, tr); eventMsg != "" {
+		if eventMsg := c.getImagePullEventMessage(ctx, tr, container); eventMsg != "" {
 			message += fmt.Sprintf(` The most recent event message: "%s."`, eventMsg)
 		}
 		return true, v1.TaskRunReasonImagePullFailed, message
@@ -653,22 +656,34 @@ func (c *Reconciler) checkContainerFailure(
 // failure event message. Kubelet events contain richer error details from the
 // container runtime (e.g., "unauthorized", "manifest not found", "rate limit")
 // than the generic ContainerStateWaiting.Message.
-func (c *Reconciler) getImagePullEventMessage(ctx context.Context, tr *v1.TaskRun) string {
-	if tr.Status.PodName == "" {
+func (c *Reconciler) getImagePullEventMessage(ctx context.Context, tr *v1.TaskRun, container string) string {
+	if tr.Status.PodName == "" || container == "" {
+		return ""
+	}
+	pod, err := c.podLister.Pods(tr.Namespace).Get(tr.Status.PodName)
+	if err != nil || pod.UID == "" {
 		return ""
 	}
 	eventList, err := c.KubeClientSet.CoreV1().Events(tr.Namespace).List(ctx, metav1.ListOptions{
-		FieldSelector: fmt.Sprintf("involvedObject.name=%s,involvedObject.kind=Pod,reason=Failed", tr.Status.PodName),
+		FieldSelector: fmt.Sprintf("involvedObject.uid=%s,involvedObject.kind=Pod,reason=Failed", pod.UID),
 	})
-	if err != nil || len(eventList.Items) == 0 {
+	if err != nil {
 		return ""
 	}
-	// Return the most recent event message
-	latest := eventList.Items[0]
-	for _, e := range eventList.Items[1:] {
-		if e.LastTimestamp.After(latest.LastTimestamp.Time) {
+	var latest *corev1.Event
+	for i := range eventList.Items {
+		e := &eventList.Items[i]
+		ref := e.InvolvedObject
+		if e.Reason != "Failed" || ref.UID != pod.UID ||
+			(ref.FieldPath != "spec.containers{"+container+"}" && ref.FieldPath != "spec.initContainers{"+container+"}") {
+			continue
+		}
+		if latest == nil || e.LastTimestamp.After(latest.LastTimestamp.Time) {
 			latest = e
 		}
+	}
+	if latest == nil {
+		return ""
 	}
 	return latest.Message
 }
