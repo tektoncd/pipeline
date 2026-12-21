@@ -401,6 +401,12 @@ func getTaskRunController(t *testing.T, d test.Data) (test.Assets, func()) {
 
 func initializeTaskRunControllerAssets(t *testing.T, d test.Data, opts pipeline.Options) (test.Assets, func()) {
 	t.Helper()
+	assets, cancel, _ := initializeTaskRunControllerAssetsWithWatcher(t, d, opts)
+	return assets, cancel
+}
+
+func initializeTaskRunControllerAssetsWithWatcher(t *testing.T, d test.Data, opts pipeline.Options) (test.Assets, func(), *cminformer.InformedWatcher) {
+	t.Helper()
 	ctx, _ := ttesting.SetupFakeContext(t)
 	ctx, cancel := context.WithCancel(ctx)
 	test.EnsureConfigurationConfigMapsExist(&d)
@@ -422,7 +428,7 @@ func initializeTaskRunControllerAssets(t *testing.T, d test.Data, opts pipeline.
 		Informers:  informers,
 		Recorder:   controller.GetEventRecorder(ctx).(*record.FakeRecorder),
 		Ctx:        ctx,
-	}, cancel
+	}, cancel, configMapWatcher
 }
 
 func TestReconcile_ExplicitDefaultSA(t *testing.T) {
@@ -9734,6 +9740,254 @@ func TestAppendPreviousConditionContext(t *testing.T) {
 				}
 			} else if result != tc.newMessage {
 				t.Errorf("Expected message to be unchanged %q, got: %s", tc.newMessage, result)
+			}
+		})
+	}
+}
+
+func TestReconcile_SurfacePodEvents_CancellationPreservesVerifiedWarning(t *testing.T) {
+	const warning = "Last observed Pod warning: FailedMount: secret missing"
+	tests := []struct {
+		name            string
+		message         v1.TaskRunSpecStatusMessage
+		flagOff         bool
+		disableLater    bool
+		noEvent         bool
+		untrusted       bool
+		deletedPod      bool
+		replacedPod     bool
+		recreatedRun    bool
+		observeDeletion bool
+		restart         bool
+		diagnosis       bool
+		keepPod         bool
+		timeout         bool
+		wantWarning     bool
+	}{
+		{name: "PipelineRun timeout cancellation", message: v1.TaskRunCancelledByPipelineTimeoutMsg, wantWarning: true},
+		{name: "direct cancellation", message: "Cancelled by user.", wantWarning: true},
+		{name: "keep Pod on cancellation", message: "Cancelled by user.", keepPod: true, wantWarning: true},
+		{name: "flag disabled after observation", message: "Cancelled by user.", disableLater: true, wantWarning: true},
+		{name: "flag disabled throughout", message: "Cancelled by user.", flagOff: true},
+		{name: "no warning observed", message: "Cancelled by user.", noEvent: true},
+		{name: "untrusted warning prefix", message: "Cancelled by user.", untrusted: true},
+		{name: "Pod deleted", message: "Cancelled by user.", deletedPod: true},
+		{name: "Pod UID replaced", message: "Cancelled by user.", replacedPod: true},
+		{name: "TaskRun UID recreated before deletion observed", message: "Cancelled by user.", recreatedRun: true},
+		{name: "TaskRun UID recreated after deletion observed", message: "Cancelled by user.", recreatedRun: true, observeDeletion: true},
+		{name: "controller restarted", message: "Cancelled by user.", restart: true},
+		{name: "useful Pod diagnosis supersedes warning", message: "Cancelled by user.", diagnosis: true},
+		{name: "TaskRun timeout", timeout: true, wantWarning: true},
+		{name: "TaskRun timeout after disabling flag", timeout: true, disableLater: true, wantWarning: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			originalTime := testClock.Now()
+			defer testClock.SetTime(originalTime)
+			tr := parse.MustParseV1TaskRun(t, `
+metadata:
+  name: cancel-pod-warning
+  namespace: foo
+  uid: taskrun-uid
+spec:
+  taskRef:
+    name: test-task
+  timeout: 10m
+status:
+  conditions:
+  - status: Unknown
+    type: Succeeded
+  podName: cancel-pod-warning-pod
+`)
+			tr.Status.StartTime = &metav1.Time{Time: testClock.Now()}
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: tr.Status.PodName, Namespace: tr.Namespace, UID: types.UID("pod-uid"),
+					Annotations: map[string]string{"tekton.dev/cancel": ""},
+				},
+				Status: corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: []corev1.ContainerStatus{{
+					Name: "step-simple-step", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+				}}},
+			}
+			flags := map[string]string{config.SurfacePodEvents: strconv.FormatBool(!tc.flagOff), config.KeepPodOnCancel: strconv.FormatBool(tc.keepPod)}
+			d := test.Data{
+				TaskRuns: []*v1.TaskRun{tr}, Tasks: []*v1.Task{simpleTask}, Pods: []*corev1.Pod{pod},
+				ConfigMaps: []*corev1.ConfigMap{{ObjectMeta: metav1.ObjectMeta{Namespace: system.Namespace(), Name: config.GetFeatureFlagsConfigName()}, Data: flags}},
+			}
+			assets, cancel, watcher := initializeTaskRunControllerAssetsWithWatcher(t, d, pipeline.Options{Images: images})
+			defer cancel()
+			var eventLists int
+			countLists := func(action ktesting.Action) (bool, runtime.Object, error) {
+				eventLists++
+				return false, nil, nil
+			}
+			assets.Clients.Kube.PrependReactor("list", "events", countLists)
+			if !tc.noEvent && !tc.untrusted {
+				_, err := assets.Clients.Kube.CoreV1().Events(tr.Namespace).Create(assets.Ctx, &corev1.Event{
+					ObjectMeta:     metav1.ObjectMeta{Name: "failed-mount", Namespace: tr.Namespace},
+					InvolvedObject: corev1.ObjectReference{UID: pod.UID}, Type: corev1.EventTypeWarning,
+					Reason: "FailedMount", Message: "secret missing",
+				}, metav1.CreateOptions{})
+				if err != nil {
+					t.Fatalf("creating Pod warning: %v", err)
+				}
+			}
+			getAndCache := func() *v1.TaskRun {
+				t.Helper()
+				updated, err := assets.Clients.Pipeline.TektonV1().TaskRuns(tr.Namespace).Get(assets.Ctx, tr.Name, metav1.GetOptions{})
+				if err != nil {
+					t.Fatalf("getting TaskRun: %v", err)
+				}
+				if err := assets.Informers.TaskRun.Informer().GetIndexer().Update(updated); err != nil {
+					t.Fatalf("updating TaskRun informer: %v", err)
+				}
+				return updated
+			}
+			updated := getAndCache()
+			if tc.untrusted {
+				updated.Status.SetCondition(&apis.Condition{Type: apis.ConditionSucceeded, Status: corev1.ConditionUnknown, Reason: "Pending", Message: warning})
+			} else {
+				if err := assets.Controller.Reconciler.Reconcile(assets.Ctx, getRunName(tr)); err == nil {
+					t.Fatal("Pending reconcile unexpectedly returned no timeout requeue")
+				}
+				updated = getAndCache()
+				got := updated.Status.GetCondition(apis.ConditionSucceeded).Message
+				if want := !tc.flagOff && !tc.noEvent; (got == warning) != want {
+					t.Fatalf("Pending reconcile message = %q; warning expected = %t", got, want)
+				}
+			}
+			if tc.disableLater {
+				watcher.OnChange(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: system.Namespace(), Name: config.GetFeatureFlagsConfigName()}, Data: map[string]string{config.SurfacePodEvents: "false", config.KeepPodOnCancel: strconv.FormatBool(tc.keepPod)}})
+			}
+			if tc.deletedPod || tc.replacedPod {
+				if err := assets.Clients.Kube.CoreV1().Pods(tr.Namespace).Delete(assets.Ctx, pod.Name, metav1.DeleteOptions{}); err != nil {
+					t.Fatalf("deleting Pod: %v", err)
+				}
+				if err := assets.Informers.Pod.Informer().GetIndexer().Delete(pod); err != nil {
+					t.Fatalf("removing Pod from informer: %v", err)
+				}
+				if tc.replacedPod {
+					replacement := pod.DeepCopy()
+					replacement.UID = types.UID("replacement-pod-uid")
+					if _, err := assets.Clients.Kube.CoreV1().Pods(tr.Namespace).Create(assets.Ctx, replacement, metav1.CreateOptions{}); err != nil {
+						t.Fatalf("creating replacement Pod: %v", err)
+					}
+					if err := assets.Informers.Pod.Informer().GetIndexer().Add(replacement); err != nil {
+						t.Fatalf("adding replacement Pod to informer: %v", err)
+					}
+				}
+			}
+			if tc.recreatedRun {
+				if err := assets.Clients.Pipeline.TektonV1().TaskRuns(tr.Namespace).Delete(assets.Ctx, tr.Name, metav1.DeleteOptions{}); err != nil {
+					t.Fatalf("deleting old TaskRun: %v", err)
+				}
+				if err := assets.Informers.TaskRun.Informer().GetIndexer().Delete(updated); err != nil {
+					t.Fatalf("removing old TaskRun from informer: %v", err)
+				}
+				if tc.observeDeletion {
+					if err := assets.Controller.Reconciler.Reconcile(assets.Ctx, getRunName(tr)); err != nil {
+						t.Fatalf("observing TaskRun deletion: %v", err)
+					}
+				}
+				replacement := tr.DeepCopy()
+				replacement.UID = types.UID("replacement-taskrun-uid")
+				replacement.ResourceVersion = ""
+				replacement.Status = v1.TaskRunStatus{}
+				replacement, err := assets.Clients.Pipeline.TektonV1().TaskRuns(tr.Namespace).Create(assets.Ctx, replacement, metav1.CreateOptions{})
+				if err != nil {
+					t.Fatalf("creating replacement TaskRun: %v", err)
+				}
+				// A stale or externally supplied status must not inherit the old TaskRun's provenance.
+				replacement.Status = *updated.Status.DeepCopy()
+				replacement, err = assets.Clients.Pipeline.TektonV1().TaskRuns(tr.Namespace).UpdateStatus(assets.Ctx, replacement, metav1.UpdateOptions{})
+				if err != nil {
+					t.Fatalf("updating replacement TaskRun status: %v", err)
+				}
+				if err := assets.Informers.TaskRun.Informer().GetIndexer().Add(replacement); err != nil {
+					t.Fatalf("adding replacement TaskRun to informer: %v", err)
+				}
+				updated = replacement
+			}
+			if tc.diagnosis {
+				diagnosticPod := pod.DeepCopy()
+				diagnosticPod.Status.Message = "pod scheduling diagnostic"
+				if _, err := assets.Clients.Kube.CoreV1().Pods(tr.Namespace).UpdateStatus(assets.Ctx, diagnosticPod, metav1.UpdateOptions{}); err != nil {
+					t.Fatalf("updating Pod diagnosis: %v", err)
+				}
+				if err := assets.Informers.Pod.Informer().GetIndexer().Update(diagnosticPod); err != nil {
+					t.Fatalf("updating Pod informer: %v", err)
+				}
+				if err := assets.Controller.Reconciler.Reconcile(assets.Ctx, getRunName(tr)); err == nil {
+					t.Fatal("diagnosis reconcile unexpectedly returned no timeout requeue")
+				}
+				updated = getAndCache()
+				if got := updated.Status.GetCondition(apis.ConditionSucceeded).Message; got != "pod scheduling diagnostic" {
+					t.Fatalf("current diagnosis = %q", got)
+				}
+			}
+			if tc.restart {
+				cancel()
+				d.TaskRuns = []*v1.TaskRun{updated}
+				assets, cancel, watcher = initializeTaskRunControllerAssetsWithWatcher(t, d, pipeline.Options{Images: images})
+				defer cancel()
+				assets.Clients.Kube.PrependReactor("list", "events", countLists)
+				updated = getAndCache()
+			}
+			if tc.timeout {
+				testClock.SetTime(testClock.Now().Add(11 * time.Minute))
+			} else {
+				updated.Spec.Status = v1.TaskRunSpecStatusCancelled
+				updated.Spec.StatusMessage = tc.message
+			}
+			if _, err := assets.Clients.Pipeline.TektonV1().TaskRuns(tr.Namespace).Update(assets.Ctx, updated, metav1.UpdateOptions{}); err != nil {
+				t.Fatalf("updating TaskRun: %v", err)
+			}
+			if err := assets.Informers.TaskRun.Informer().GetIndexer().Update(updated); err != nil {
+				t.Fatalf("updating TaskRun informer: %v", err)
+			}
+			beforeLists := eventLists
+			if err := assets.Controller.Reconciler.Reconcile(assets.Ctx, getRunName(tr)); err != nil {
+				t.Fatalf("terminal reconcile: %v", err)
+			}
+			updated = getAndCache()
+			condition := updated.Status.GetCondition(apis.ConditionSucceeded)
+			wantReason := v1.TaskRunReasonCancelled.String()
+			wantPrimary := fmt.Sprintf("TaskRun %q was cancelled. %s", tr.Name, tc.message)
+			if tc.timeout {
+				wantReason = v1.TaskRunReasonTimedOut.String()
+				wantPrimary = fmt.Sprintf("TaskRun %q failed to finish within %q", tr.Name, 10*time.Minute)
+			}
+			if condition == nil || condition.Status != corev1.ConditionFalse || condition.Reason != wantReason {
+				t.Fatalf("terminal condition = %#v; want False/%s", condition, wantReason)
+			}
+			if !strings.HasPrefix(condition.Message, wantPrimary) {
+				t.Errorf("terminal message = %q; want prefix %q", condition.Message, wantPrimary)
+			}
+			if tc.diagnosis {
+				wantDiagnosisMessage := wantPrimary + "\nPrevious status: [Pending] pod scheduling diagnostic"
+				if condition.Message != wantDiagnosisMessage {
+					t.Errorf("cancellation after current diagnosis = %q; want %q", condition.Message, wantDiagnosisMessage)
+				}
+			}
+			wantCount := 0
+			if tc.wantWarning {
+				wantCount = 1
+			}
+			if got := strings.Count(condition.Message, warning); got != wantCount {
+				t.Errorf("terminal message = %q; warning occurrences = %d, want %d", condition.Message, got, wantCount)
+			}
+			if eventLists != beforeLists {
+				t.Errorf("Event List calls during terminal reconcile = %d, want 0", eventLists-beforeLists)
+			}
+			if !tc.deletedPod {
+				remaining, err := assets.Clients.Kube.CoreV1().Pods(tr.Namespace).Get(assets.Ctx, pod.Name, metav1.GetOptions{})
+				if tc.keepPod {
+					if err != nil || remaining.Annotations["tekton.dev/cancel"] != "CANCEL" {
+						t.Errorf("kept Pod = %#v, err = %v; want cancel annotation", remaining, err)
+					}
+				} else if !apierrors.IsNotFound(err) {
+					t.Errorf("Pod after cancellation: err = %v, want NotFound", err)
+				}
 			}
 		})
 	}
