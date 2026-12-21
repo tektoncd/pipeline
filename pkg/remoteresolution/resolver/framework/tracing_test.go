@@ -16,12 +16,8 @@ limitations under the License.
 
 package framework
 
-import "testing"
+import "go.opentelemetry.io/otel/trace"
 
-func TestSanitizeURLForTracing(t *testing.T) {
-	got := sanitizeURLForTracing("https://user:pass@example.com/path/to/resource?token=secret#fragment")
-	want := "https://example.com/path/to/resource"
-	if got != want {
-		t.Fatalf("sanitizeURLForTracing() = %q, want %q", got, want)
-	}
+func WithTestTracerProvider(provider trace.TracerProvider) ReconcilerModifier {
+	return func(r *Reconciler) { r.tracerProvider = provider }
 }

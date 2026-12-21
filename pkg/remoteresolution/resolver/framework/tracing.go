@@ -21,7 +21,6 @@ import (
 	"net/url"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -57,14 +56,6 @@ func StartResolverSpan(ctx context.Context, resolverType string) (context.Contex
 	ctx, span := tracerProviderFromContext(ctx).Tracer(TracerName).Start(ctx, spanNameResolverResolve)
 	span.SetAttributes(attribute.String(attributeResolverType, resolverType))
 	return ctx, span
-}
-
-func RecordSpanError(span trace.Span, err error) {
-	if err == nil {
-		return
-	}
-	span.RecordError(err)
-	span.SetStatus(codes.Error, err.Error())
 }
 
 func SanitizedURLAttribute(key, rawURL string) attribute.KeyValue {

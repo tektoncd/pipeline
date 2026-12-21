@@ -106,8 +106,9 @@ func CreateResolutionRequest(ctx context.Context, resolver common.ResolverName, 
 			Kind:       "ResolutionRequest",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
+			Name:        name,
+			Namespace:   namespace,
+			Annotations: common.TraceContextAnnotations(ctx),
 			Labels: map[string]string{
 				common.LabelKeyResolverType: string(resolver),
 			},

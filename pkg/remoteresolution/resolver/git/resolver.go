@@ -31,6 +31,7 @@ import (
 	resolutioncommon "github.com/tektoncd/pipeline/pkg/resolution/common"
 	resolutionframework "github.com/tektoncd/pipeline/pkg/resolution/resolver/framework"
 	"github.com/tektoncd/pipeline/pkg/resolution/resolver/git"
+	"github.com/tektoncd/pipeline/pkg/tracing"
 	"go.opentelemetry.io/otel/attribute"
 	"go.uber.org/zap"
 	k8scache "k8s.io/apimachinery/pkg/util/cache"
@@ -161,19 +162,19 @@ func (r *Resolver) Resolve(ctx context.Context, req *v1beta1.ResolutionRequestSp
 
 	if len(req.Params) == 0 {
 		err := errors.New("no params")
-		framework.RecordSpanError(span, err)
+		tracing.RecordSafeError(span, err)
 		return nil, err
 	}
 
 	if git.IsDisabled(ctx) {
 		err := errors.New(disabledError)
-		framework.RecordSpanError(span, err)
+		tracing.RecordSafeError(span, err)
 		return nil, err
 	}
 
 	params, err := git.PopulateDefaultParams(ctx, req.Params)
 	if err != nil {
-		framework.RecordSpanError(span, err)
+		tracing.RecordSafeError(span, err)
 		return nil, err
 	}
 
@@ -204,7 +205,7 @@ func (r *Resolver) Resolve(ctx context.Context, req *v1beta1.ResolutionRequestSp
 	} else {
 		resource, err = r.resolveViaGit(ctx, params)
 	}
-	framework.RecordSpanError(span, err)
+	tracing.RecordSafeError(span, err)
 	return resource, err
 }
 

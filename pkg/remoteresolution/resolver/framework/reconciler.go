@@ -32,8 +32,8 @@ import (
 	rrv1beta1 "github.com/tektoncd/pipeline/pkg/client/resolution/listers/resolution/v1beta1"
 	rrcache "github.com/tektoncd/pipeline/pkg/remoteresolution/resolver/framework/cache"
 	resolutioncommon "github.com/tektoncd/pipeline/pkg/resolution/common"
+	"github.com/tektoncd/pipeline/pkg/tracing"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -129,6 +129,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, key string) error {
 	}
 
 	resolverName := r.resolver.GetName(ctx)
+	ctx = resolutioncommon.ExtractTraceContext(ctx, rr.Annotations)
 	ctx = withTracerProvider(ctx, r.tracerProvider)
 	ctx, span := tracerProviderFromContext(ctx).Tracer(TracerName).Start(ctx, spanNameResolutionRequestReconcile)
 	defer span.End()
@@ -148,10 +149,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, key string) error {
 	}
 
 	err = r.resolve(ctx, key, rr)
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-	}
+	tracing.RecordSafeError(span, err)
 	return err
 }
 
@@ -221,10 +219,7 @@ func (r *Reconciler) asyncResolve(ctx context.Context, key string, spec *v1beta1
 	tracer := tracerProviderFromContext(ctx).Tracer(TracerName)
 	validateCtx, validateSpan := tracer.Start(ctx, spanNameResolutionRequestValidate, resolverType)
 	validationError := r.resolver.Validate(validateCtx, spec)
-	if validationError != nil {
-		validateSpan.RecordError(validationError)
-		validateSpan.SetStatus(codes.Error, validationError.Error())
-	}
+	tracing.RecordSafeError(validateSpan, validationError)
 	validateSpan.End()
 	if validationError != nil {
 		return resolveResult{err: &resolutioncommon.InvalidRequestError{
@@ -236,8 +231,7 @@ func (r *Reconciler) asyncResolve(ctx context.Context, key string, spec *v1beta1
 	defer resolveSpan.End()
 	resource, resolveErr := r.resolver.Resolve(resolveCtx, spec)
 	if resolveErr != nil {
-		resolveSpan.RecordError(resolveErr)
-		resolveSpan.SetStatus(codes.Error, resolveErr.Error())
+		tracing.RecordSafeError(resolveSpan, resolveErr)
 		return resolveResult{err: &resolutioncommon.GetResourceError{
 			ResolverName: r.resolver.GetName(ctx),
 			Key:          key,
@@ -245,8 +239,7 @@ func (r *Reconciler) asyncResolve(ctx context.Context, key string, spec *v1beta1
 		}}
 	}
 	if err := ValidateResolvedResource(resource); err != nil {
-		resolveSpan.RecordError(err)
-		resolveSpan.SetStatus(codes.Error, err.Error())
+		tracing.RecordSafeError(resolveSpan, err)
 		return resolveResult{err: &resolutioncommon.GetResourceError{
 			ResolverName: r.resolver.GetName(ctx),
 			Key:          key,

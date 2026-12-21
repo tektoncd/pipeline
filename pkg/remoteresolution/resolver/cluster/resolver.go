@@ -28,6 +28,7 @@ import (
 	resolutioncommon "github.com/tektoncd/pipeline/pkg/resolution/common"
 	clusterresolution "github.com/tektoncd/pipeline/pkg/resolution/resolver/cluster"
 	resolutionframework "github.com/tektoncd/pipeline/pkg/resolution/resolver/framework"
+	"github.com/tektoncd/pipeline/pkg/tracing"
 	"go.opentelemetry.io/otel/attribute"
 )
 
@@ -116,6 +117,6 @@ func (r *Resolver) Resolve(ctx context.Context, req *v1beta1.ResolutionRequestSp
 	} else {
 		resource, err = clusterresolution.ResolveFromParams(ctx, req.Params, r.pipelineClientSet)
 	}
-	framework.RecordSpanError(span, err)
+	tracing.RecordSafeError(span, err)
 	return resource, err
 }

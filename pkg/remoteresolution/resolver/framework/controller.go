@@ -137,9 +137,6 @@ func NewController(ctx context.Context, resolver Resolver, modifiers ...Reconcil
 	}
 }
 
-// watchConfigChanges binds a framework.Resolver to updates on its
-// configmap, using knative's configmap helpers. This is only done if
-// the resolver implements the framework.ConfigWatcher interface.
 func watchTracingConfigChanges(cmw configmap.Watcher, store *configmap.UntypedStore) {
 	if defaultingWatcher, ok := cmw.(configmap.DefaultingWatcher); ok {
 		defaultingWatcher.WatchWithDefault(corev1.ConfigMap{
@@ -150,6 +147,7 @@ func watchTracingConfigChanges(cmw configmap.Watcher, store *configmap.UntypedSt
 	store.WatchConfigs(cmw)
 }
 
+// watchConfigChanges binds a resolver implementing ConfigWatcher to updates on its ConfigMap.
 func watchConfigChanges(ctx context.Context, reconciler *Reconciler, cmw configmap.Watcher) {
 	if configWatcher, ok := reconciler.resolver.(ConfigWatcher); ok {
 		logger := logging.FromContext(ctx)

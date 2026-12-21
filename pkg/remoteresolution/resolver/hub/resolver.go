@@ -28,6 +28,7 @@ import (
 	"github.com/tektoncd/pipeline/pkg/resolution/common"
 	resolutionframework "github.com/tektoncd/pipeline/pkg/resolution/resolver/framework"
 	hub "github.com/tektoncd/pipeline/pkg/resolution/resolver/hub"
+	"github.com/tektoncd/pipeline/pkg/tracing"
 	"go.opentelemetry.io/otel/attribute"
 )
 
@@ -102,19 +103,19 @@ func (r *Resolver) Resolve(ctx context.Context, req *v1beta1.ResolutionRequestSp
 
 	if isDisabled(ctx) {
 		err := errors.New(disabledError)
-		framework.RecordSpanError(span, err)
+		tracing.RecordSafeError(span, err)
 		return nil, err
 	}
 
 	paramsMap, err := populateDefaultParams(ctx, req.Params)
 	if err != nil {
 		err = fmt.Errorf("failed to populate default params: %w", err)
-		framework.RecordSpanError(span, err)
+		tracing.RecordSafeError(span, err)
 		return nil, err
 	}
 	if err := r.validateParamsForResolve(ctx, paramsMap); err != nil {
 		err = fmt.Errorf("failed to validate params: %w", err)
-		framework.RecordSpanError(span, err)
+		tracing.RecordSafeError(span, err)
 		return nil, err
 	}
 
@@ -143,14 +144,14 @@ func (r *Resolver) Resolve(ctx context.Context, req *v1beta1.ResolutionRequestSp
 
 	if len(urls) == 0 {
 		err := fmt.Errorf("no hub URL configured for type %s", paramsMap[hub.ParamType])
-		framework.RecordSpanError(span, err)
+		tracing.RecordSafeError(span, err)
 		return nil, err
 	}
 
 	if constraint, err := goversion.NewConstraint(paramsMap[hub.ParamVersion]); err == nil {
 		chosen, constraintURL, err := resolveVersionConstraintWithFallback(ctx, paramsMap, constraint, urls)
 		if err != nil {
-			framework.RecordSpanError(span, err)
+			tracing.RecordSafeError(span, err)
 			return nil, err
 		}
 		paramsMap[hub.ParamVersion] = chosen.String()
@@ -162,7 +163,7 @@ func (r *Resolver) Resolve(ctx context.Context, req *v1beta1.ResolutionRequestSp
 	paramsMap[hub.ParamVersion] = resVer
 
 	resource, err := fetchResourceWithFallback(ctx, paramsMap, urls)
-	framework.RecordSpanError(span, err)
+	tracing.RecordSafeError(span, err)
 	return resource, err
 }
 

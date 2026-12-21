@@ -22,6 +22,7 @@ import (
 	"github.com/tektoncd/pipeline/pkg/resolution/common"
 	resolutionframework "github.com/tektoncd/pipeline/pkg/resolution/resolver/framework"
 	"github.com/tektoncd/pipeline/pkg/resolution/resolver/http"
+	"github.com/tektoncd/pipeline/pkg/tracing"
 	"go.uber.org/zap"
 	"k8s.io/client-go/kubernetes"
 	kubeclient "knative.dev/pkg/client/injection/kube/client"
@@ -83,13 +84,13 @@ func (r *Resolver) Resolve(ctx context.Context, req *v1beta1.ResolutionRequestSp
 
 	if http.IsDisabled(ctx) {
 		err := errors.New(disabledError)
-		framework.RecordSpanError(span, err)
+		tracing.RecordSafeError(span, err)
 		return nil, err
 	}
 
 	params, err := http.PopulateDefaultParams(ctx, req.Params)
 	if err != nil {
-		framework.RecordSpanError(span, err)
+		tracing.RecordSafeError(span, err)
 		return nil, err
 	}
 
@@ -98,6 +99,6 @@ func (r *Resolver) Resolve(ctx context.Context, req *v1beta1.ResolutionRequestSp
 	}
 
 	resource, err := http.FetchHttpResource(ctx, params, r.kubeClient, r.logger)
-	framework.RecordSpanError(span, err)
+	tracing.RecordSafeError(span, err)
 	return resource, err
 }

@@ -28,6 +28,7 @@ import (
 	resolutioncommon "github.com/tektoncd/pipeline/pkg/resolution/common"
 	bundleresolution "github.com/tektoncd/pipeline/pkg/resolution/resolver/bundle"
 	resolutionframework "github.com/tektoncd/pipeline/pkg/resolution/resolver/framework"
+	"github.com/tektoncd/pipeline/pkg/tracing"
 	"go.opentelemetry.io/otel/attribute"
 	"k8s.io/client-go/kubernetes"
 	kubeclient "knative.dev/pkg/client/injection/kube/client"
@@ -111,7 +112,7 @@ func (r *Resolver) Resolve(ctx context.Context, req *v1beta1.ResolutionRequestSp
 
 	if len(req.Params) == 0 {
 		err := errors.New("no params")
-		framework.RecordSpanError(span, err)
+		tracing.RecordSafeError(span, err)
 		return nil, err
 	}
 
@@ -138,6 +139,6 @@ func (r *Resolver) Resolve(ctx context.Context, req *v1beta1.ResolutionRequestSp
 	} else {
 		resource, err = r.resolveRequestFunc(ctx, r.kubeClientSet, req)
 	}
-	framework.RecordSpanError(span, err)
+	tracing.RecordSafeError(span, err)
 	return resource, err
 }
