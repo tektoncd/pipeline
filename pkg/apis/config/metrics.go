@@ -44,6 +44,9 @@ const (
 	// throttledWithNamespaceKey sets if the namespace label should be included on the taskrun throttled metrics
 	throttledWithNamespaceKey = "metrics.taskrun.throttle.enable-namespace"
 
+	// scheduledDurationEnableKey sets if the scheduled duration histograms should be recorded
+	scheduledDurationEnableKey = "metrics.scheduled-duration.enable"
+
 	// DefaultTaskrunLevel determines to what level to aggregate metrics
 	// when it isn't specified in configmap
 	DefaultTaskrunLevel = TaskrunLevelAtTask
@@ -106,6 +109,7 @@ type Metrics struct {
 	DurationPipelinerunType string
 	CountWithReason         bool
 	ThrottleWithNamespace   bool
+	ScheduledDurationEnable bool
 }
 
 // Equals returns true if two Configs are identical
@@ -124,7 +128,8 @@ func (cfg *Metrics) Equals(other *Metrics) bool {
 		other.DurationTaskrunType == cfg.DurationTaskrunType &&
 		other.DurationPipelinerunType == cfg.DurationPipelinerunType &&
 		other.CountWithReason == cfg.CountWithReason &&
-		other.ThrottleWithNamespace == cfg.ThrottleWithNamespace
+		other.ThrottleWithNamespace == cfg.ThrottleWithNamespace &&
+		other.ScheduledDurationEnable == cfg.ScheduledDurationEnable
 }
 
 // newMetricsFromMap returns a Config given a map corresponding to a ConfigMap
@@ -137,6 +142,7 @@ func newMetricsFromMap(cfgMap map[string]string) (*Metrics, error) {
 		DurationPipelinerunType: DefaultDurationPipelinerunType,
 		CountWithReason:         false,
 		ThrottleWithNamespace:   false,
+		ScheduledDurationEnable: false,
 	}
 
 	if taskrunLevel, ok := cfgMap[metricsTaskrunLevelKey]; ok {
@@ -162,6 +168,10 @@ func newMetricsFromMap(cfgMap map[string]string) (*Metrics, error) {
 
 	if throttleWithNamespace, ok := cfgMap[throttledWithNamespaceKey]; ok && throttleWithNamespace != "false" {
 		tc.ThrottleWithNamespace = true
+	}
+
+	if scheduledDurationEnable, ok := cfgMap[scheduledDurationEnableKey]; ok && scheduledDurationEnable != "false" {
+		tc.ScheduledDurationEnable = true
 	}
 
 	return &tc, nil
