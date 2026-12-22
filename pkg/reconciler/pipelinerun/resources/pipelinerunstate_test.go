@@ -1801,6 +1801,17 @@ func TestPipelineRunState_IsFinalTaskStarted(t *testing.T) {
 }
 
 func TestGetPipelineConditionStatus(t *testing.T) {
+	cancelledChild := prs[0].DeepCopy()
+	cancelledChild.Status.MarkFailed(v1.PipelineRunReasonCancelled.String(), "child was cancelled")
+	cancelledChildState := *oneChildPipelineRunFailedState[0]
+	cancelledChildState.ChildPipelineRuns = []*v1.PipelineRun{cancelledChild}
+	childCancellationState := PipelineRunState{&cancelledChildState, oneChildPipelineRunFailedState[1]}
+	cancellingChild := oneChildPipelineRunStartedState[0].ChildPipelineRuns[0].DeepCopy()
+	cancellingChild.Spec.Status = v1.PipelineRunSpecStatusCancelled
+	cancellingChildState := *oneChildPipelineRunStartedState[0]
+	cancellingChildState.ChildPipelineRuns = []*v1.PipelineRun{cancellingChild}
+	childCancellationRequestedState := PipelineRunState{&cancellingChildState, oneChildPipelineRunStartedState[1]}
+
 	var taskRetriedState = PipelineRunState{{
 		PipelineTask: &pts[3], // 1 retry needed
 		TaskRunNames: []string{"pipelinerun-mytask4"},
@@ -2091,6 +2102,19 @@ func TestGetPipelineConditionStatus(t *testing.T) {
 		expectedReason:  v1.PipelineRunReasonFailed.String(),
 		expectedFailed:  1,
 		expectedSkipped: 1,
+	}, {
+		name:               "child-pipeline-cancellation-requested-but-not-complete",
+		state:              childCancellationRequestedState,
+		expectedStatus:     corev1.ConditionUnknown,
+		expectedReason:     v1.PipelineRunReasonRunning.String(),
+		expectedIncomplete: 2,
+	}, {
+		name:              "one-child-pipeline-cancelled",
+		state:             childCancellationState,
+		expectedStatus:    corev1.ConditionFalse,
+		expectedReason:    v1.PipelineRunReasonCancelled.String(),
+		expectedCancelled: 1,
+		expectedSkipped:   1,
 	}, {
 		name:              "all-child-pipelines-finished",
 		state:             allChildPipelineRunsFinishedState,

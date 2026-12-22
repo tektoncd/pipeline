@@ -1700,6 +1700,10 @@ to mark it as "Cancelled". When you do so, the spawned `TaskRuns` are also marke
 as cancelled, all associated `Pods` are deleted, and their `Retries` are not executed.
 Pending `finally` tasks are not scheduled.
 
+For [Pipelines in Pipelines](pipelines-in-pipelines.md), the parent counts a
+child `PipelineRun` as cancelled once the child reports a terminal cancellation.
+Requesting cancellation alone does not change the parent's completed-task counts.
+
 For example:
 
 ```yaml
