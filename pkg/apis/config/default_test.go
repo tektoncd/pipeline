@@ -268,12 +268,14 @@ func TestNewDefaultsFromMapValidatesTimeoutAndWorkspace(t *testing.T) {
 		{name: "empty workspace", data: map[string]string{"default-task-run-workspace-binding": ""}},
 		{name: "emptyDir workspace", data: map[string]string{"default-task-run-workspace-binding": "emptyDir: {}"}},
 		{name: "claim template workspace", data: map[string]string{"default-task-run-workspace-binding": "volumeClaimTemplate:\n  spec:\n    accessModes: [ReadWriteOnce]"}},
+		{name: "image workspace", data: map[string]string{"default-task-run-workspace-binding": "image:\n  reference: registry.example.com/tools:v1"}},
 		{name: "unknown workspace field", data: map[string]string{"default-task-run-workspace-binding": "emptyDir: {}\nunknown: ignored"}},
 		{name: "malformed workspace", data: map[string]string{"default-task-run-workspace-binding": "["}, wantErr: true},
 		{name: "workspace scalar", data: map[string]string{"default-task-run-workspace-binding": "emptyDir == {}"}, wantErr: true},
 		{name: "invalid workspace field type", data: map[string]string{"default-task-run-workspace-binding": "emptyDir: []"}, wantErr: true},
 		{name: "invalid workspace subpath type", data: map[string]string{"default-task-run-workspace-binding": "subPath: []"}, wantErr: true},
 		{name: "invalid claim template type", data: map[string]string{"default-task-run-workspace-binding": "volumeClaimTemplate: []"}, wantErr: true},
+		{name: "invalid image type", data: map[string]string{"default-task-run-workspace-binding": "image: []"}, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

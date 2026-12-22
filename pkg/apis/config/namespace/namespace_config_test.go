@@ -234,6 +234,7 @@ func TestMergeGlobalConfigWithLocalPreservesGlobalConfig(t *testing.T) {
 	cfg.FeatureFlags.EnableTerminationMessageCompression = true
 	cfg.FeatureFlags.KeepStatusSpecDescriptions = true
 	cfg.FeatureFlags.EnableSurfacePodEvents = true
+	cfg.FeatureFlags.EnableImageWorkspace = true
 	cfg.FeatureFlags.EnableCELInWhenExpression = false
 	cfg.Defaults.DefaultTaskRunWorkspaceBinding = "emptyDir: {}"
 	cfg.Defaults.DefaultForbiddenEnv = []string{"FORBIDDEN_ENV"}

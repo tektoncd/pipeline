@@ -210,6 +210,7 @@ func NewDefaultsFromMap(cfgMap map[string]string) (*Defaults, error) {
 			Secret                *corev1.SecretVolumeSource                `json:"secret,omitempty"`
 			Projected             *corev1.ProjectedVolumeSource             `json:"projected,omitempty"`
 			CSI                   *corev1.CSIVolumeSource                   `json:"csi,omitempty"`
+			Image                 *corev1.ImageVolumeSource                 `json:"image,omitempty"`
 		}
 		if err := yamlUnmarshal(bindingYAML, defaultTaskRunWorkspaceBinding, &binding); err != nil {
 			return nil, fmt.Errorf("failed to unmarshal %s: %w", defaultTaskRunWorkspaceBinding, err)
