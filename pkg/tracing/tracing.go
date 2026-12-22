@@ -19,11 +19,13 @@ package tracing
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/url"
 
 	"github.com/tektoncd/pipeline/pkg/apis/config"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -51,6 +53,25 @@ type tracerProvider struct {
 
 func init() {
 	otel.SetTextMapPropagator(propagation.TraceContext{})
+}
+
+var errOperationFailed = errors.New("operation failed")
+
+// RecordSafeError records only a fixed error category. Errors crossing a
+// resolution boundary can contain credentials or other request data.
+func RecordSafeError(span trace.Span, err error) {
+	if err == nil {
+		return
+	}
+	safeErr := errOperationFailed
+	switch {
+	case errors.Is(err, context.Canceled):
+		safeErr = context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		safeErr = context.DeadlineExceeded
+	}
+	span.RecordError(safeErr)
+	span.SetStatus(codes.Error, safeErr.Error())
 }
 
 // New returns a new instance of tracerProvider for the given service
@@ -114,7 +135,7 @@ func (t *tracerProvider) Handler(obj interface{}) {
 }
 
 func (t *tracerProvider) OnSecret(secret *corev1.Secret) {
-	if secret.Name != t.cfg.CredentialsSecret {
+	if t.cfg == nil || secret.Name != t.cfg.CredentialsSecret {
 		return
 	}
 
