@@ -27,6 +27,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	knativetest "knative.dev/pkg/test"
 )
 
@@ -219,6 +222,19 @@ func testYamls(t *testing.T, baseDir string, createFunc createFunc, filter pathF
 				waitValidateFunc = waitValidateV1TaskRunDone
 			}
 			kind = "taskrun"
+		}
+		if filepath.Base(path) == "pipelinerun-outcome-neutral.yaml" {
+			waitValidateFunc = func(ctx context.Context, t *testing.T, c *clients, name string) {
+				waitValidateV1PipelineRunDone(ctx, t, c, name)
+				run, err := c.V1PipelineRunClient.Get(ctx, name, metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := &v1.PipelineRunOutcome{Reason: "Neutral", Message: "Review the finding before releasing."}
+				if diff := cmp.Diff(want, run.Status.Outcome); diff != "" {
+					t.Fatalf("persisted outcome (-want +got): %s", diff)
+				}
+			}
 		}
 
 		t.Run(testName, exampleTest(path, waitValidateFunc, createFunc, kind))

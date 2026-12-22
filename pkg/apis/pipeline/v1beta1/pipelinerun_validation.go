@@ -24,6 +24,7 @@ import (
 
 	"github.com/tektoncd/pipeline/pkg/apis/config"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline"
+	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	"github.com/tektoncd/pipeline/pkg/apis/validate"
 	"github.com/tektoncd/pipeline/pkg/internal/resultref"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
@@ -64,8 +65,35 @@ func (pr *PipelineRun) Validate(ctx context.Context) *apis.FieldError {
 			errs = errs.Also(pipeline.ValidateImmutableLabels(oldObj.Labels, pr.Labels, pipeline.ControllerManagedLabels))
 		}
 	}
+	errs = errs.Also(pr.Spec.Validate(apis.WithinSpec(ctx)).ViaField("spec"))
+	if errs != nil {
+		return errs
+	}
 
-	return errs.Also(pr.Spec.Validate(apis.WithinSpec(ctx)).ViaField("spec"))
+	// Outcome selectors are carried in annotations in this API version. Validate
+	// the restored spec and baseline so metadata updates cannot change the spec.
+	_, hasOutcome := pr.Annotations[pipelineRunSpecOutcomeAnnotationKey]
+	old, _ := apis.GetBaseline(ctx).(*PipelineRun)
+	if old != nil {
+		_, hadOutcome := old.Annotations[pipelineRunSpecOutcomeAnnotationKey]
+		hasOutcome = hasOutcome || hadOutcome
+	}
+	if hasOutcome {
+		converted := &v1.PipelineRun{}
+		if err := pr.ConvertTo(ctx, converted); err != nil {
+			return apis.ErrGeneric(err.Error(), "metadata.annotations")
+		}
+		if old != nil {
+			baseline := &v1.PipelineRun{}
+			if err := old.ConvertTo(ctx, baseline); err != nil {
+				return apis.ErrGeneric(err.Error(), "metadata.annotations")
+			}
+			ctx = apis.WithinSubResourceUpdate(ctx, baseline, apis.GetUpdatedSubresource(ctx))
+		}
+		return converted.Validate(ctx)
+	}
+
+	return nil
 }
 
 // Validate pipelinerun spec
