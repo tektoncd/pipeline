@@ -363,6 +363,17 @@ func (t ResolvedPipelineTask) isCancelledForTimeOut() bool {
 // isCancelled returns true only if the run is cancelled
 // If the PipelineTask has a Matrix, isCancelled returns true if any run is cancelled and all other runs are done.
 func (t ResolvedPipelineTask) isCancelled() bool {
+	if len(t.ChildPipelineRuns) > 0 {
+		cancelled := false
+		for _, child := range t.ChildPipelineRuns {
+			if !child.IsDone() {
+				return false
+			}
+			condition := child.Status.GetCondition(apis.ConditionSucceeded)
+			cancelled = cancelled || (condition.IsFalse() && condition.Reason == v1.PipelineRunReasonCancelled.String())
+		}
+		return cancelled
+	}
 	if t.IsCustomTask() {
 		if len(t.CustomRuns) == 0 {
 			return false
