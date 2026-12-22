@@ -64,6 +64,7 @@ See the following topics to learn how to use Tekton Pipelines in your project:
 - [Creating a Task](tasks.md)
 - [Running a standalone Task](taskruns.md)
 - [Creating a Pipeline](pipelines.md)
+- [Choosing between Tasks, Pipelines, and StepActions](explanation/when-to-use-what.md)
 - [Running a Pipeline](pipelineruns.md)
 - [Defining Workspaces](workspaces.md)
 - [Configuring authentication](auth.md)
