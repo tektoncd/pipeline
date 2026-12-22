@@ -81,6 +81,7 @@ func TestNewFeatureFlagsFromConfigMap(t *testing.T) {
 				EnableConciseResolverSyntax:              true,
 				EnableKubernetesSidecar:                  true,
 				EnableTerminationMessageCompression:      true,
+				EnablePodRescheduling:                    true,
 				KeepStatusSpecDescriptions:               true,
 				EnableSurfacePodEvents:                   true,
 			},

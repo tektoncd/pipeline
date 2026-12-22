@@ -9738,3 +9738,308 @@ func TestAppendPreviousConditionContext(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcilePodRescheduling(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		failureReason        v1.TaskRunReason
+		featureEnabled       bool
+		alreadyCompleted     bool
+		rescheduleCount      string
+		deletePodError       bool
+		expectReschedule     bool
+		expectAnnotation     string
+		retries              int
+		expectRetry          bool
+		expectReconcileError bool
+	}{
+		{
+			name:             "InitContainerFailed with feature enabled reschedules pod",
+			failureReason:    v1.TaskRunReasonInitContainerFailed,
+			featureEnabled:   true,
+			rescheduleCount:  "",
+			expectReschedule: true,
+			expectAnnotation: "1",
+		},
+		{
+			name:             "InitContainerOOM with feature enabled reschedules pod",
+			failureReason:    v1.TaskRunReasonInitContainerOOM,
+			featureEnabled:   true,
+			rescheduleCount:  "",
+			expectReschedule: true,
+			expectAnnotation: "1",
+		},
+		{
+			name:             "PodEvicted is not reschedulable",
+			failureReason:    v1.TaskRunReasonPodEvicted,
+			featureEnabled:   true,
+			rescheduleCount:  "",
+			expectReschedule: false,
+		},
+		{
+			name:             "InitContainerFailed increments existing count",
+			failureReason:    v1.TaskRunReasonInitContainerFailed,
+			featureEnabled:   true,
+			rescheduleCount:  "2",
+			expectReschedule: true,
+			expectAnnotation: "3",
+		},
+		{
+			name:             "negative reschedule count is clamped to zero",
+			failureReason:    v1.TaskRunReasonInitContainerFailed,
+			featureEnabled:   true,
+			rescheduleCount:  "-1000",
+			expectReschedule: true,
+			expectAnnotation: "1",
+		},
+		{
+			name:             "invalid reschedule count is clamped to zero",
+			failureReason:    v1.TaskRunReasonInitContainerFailed,
+			featureEnabled:   true,
+			rescheduleCount:  "not-a-number",
+			expectReschedule: true,
+			expectAnnotation: "1",
+		},
+		{
+			name:             "max reschedule count reached falls through",
+			failureReason:    v1.TaskRunReasonInitContainerFailed,
+			featureEnabled:   true,
+			rescheduleCount:  "3",
+			expectReschedule: false,
+		},
+		{
+			name:             "feature disabled does not reschedule",
+			failureReason:    v1.TaskRunReasonInitContainerFailed,
+			featureEnabled:   false,
+			rescheduleCount:  "",
+			expectReschedule: false,
+		},
+		{
+			name:             "completed before enablement stays failed",
+			failureReason:    v1.TaskRunReasonInitContainerFailed,
+			featureEnabled:   true,
+			alreadyCompleted: true,
+		},
+		{
+			name:             "StepFailed is not reschedulable",
+			failureReason:    v1.TaskRunReasonStepFailed,
+			featureEnabled:   true,
+			rescheduleCount:  "",
+			expectReschedule: false,
+		},
+		{
+			name:             "max reschedule exhausted falls through to user retry",
+			failureReason:    v1.TaskRunReasonInitContainerFailed,
+			featureEnabled:   true,
+			rescheduleCount:  "3",
+			retries:          2,
+			expectReschedule: false,
+			expectRetry:      true,
+		},
+		{
+			name:                 "reschedule delete error does not consume user retry",
+			failureReason:        v1.TaskRunReasonInitContainerFailed,
+			featureEnabled:       true,
+			deletePodError:       true,
+			retries:              2,
+			expectReschedule:     false,
+			expectRetry:          false,
+			expectReconcileError: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskRun := parse.MustParseV1TaskRun(t, fmt.Sprintf(`
+metadata:
+  name: test-taskrun-reschedule
+  namespace: foo
+spec:
+  retries: %d
+  taskRef:
+    name: test-task
+status:
+  conditions:
+  - status: "Unknown"
+    type: Succeeded
+    reason: Running
+  podName: test-taskrun-reschedule-pod
+`, tc.retries))
+			startTime := metav1.NewTime(testClock.Now().Add(-time.Minute))
+			taskRun.Status.StartTime = &startTime
+			if tc.alreadyCompleted {
+				taskRun.Status.MarkResourceFailed(tc.failureReason, errors.New("init container failed"))
+			}
+
+			if tc.rescheduleCount != "" {
+				taskRun.Annotations = map[string]string{
+					v1.TaskRunPodRescheduleCountAnnotation: tc.rescheduleCount,
+				}
+			}
+
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-taskrun-reschedule-pod",
+					Namespace: "foo",
+				},
+				Status: corev1.PodStatus{
+					Phase: corev1.PodFailed,
+				},
+			}
+			failedContainer := corev1.ContainerStatus{
+				Name: "prepare",
+				State: corev1.ContainerState{
+					Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"},
+				},
+			}
+			switch {
+			case tc.failureReason == v1.TaskRunReasonInitContainerFailed:
+				pod.Status.InitContainerStatuses = []corev1.ContainerStatus{failedContainer}
+			case tc.failureReason == v1.TaskRunReasonInitContainerOOM:
+				failedContainer.State.Terminated.ExitCode = 137
+				failedContainer.State.Terminated.Reason = "OOMKilled"
+				pod.Status.InitContainerStatuses = []corev1.ContainerStatus{failedContainer}
+			case tc.failureReason == v1.TaskRunReasonPodEvicted:
+				pod.Status.Reason = "Evicted"
+			case tc.failureReason == v1.TaskRunReasonStepFailed:
+				failedContainer.Name = "step-simple-step"
+				pod.Status.ContainerStatuses = []corev1.ContainerStatus{failedContainer}
+			default:
+				t.Fatalf("unsupported pod failure reason %q", tc.failureReason)
+			}
+
+			featureFlagData := map[string]string{}
+			if tc.featureEnabled {
+				featureFlagData[config.EnablePodRescheduling] = "true"
+			}
+
+			d := test.Data{
+				TaskRuns: []*v1.TaskRun{taskRun},
+				Tasks:    []*v1.Task{simpleTask},
+				Pods:     []*corev1.Pod{pod},
+				ConfigMaps: []*corev1.ConfigMap{
+					{
+						ObjectMeta: metav1.ObjectMeta{Name: config.GetFeatureFlagsConfigName(), Namespace: system.Namespace()},
+						Data:       featureFlagData,
+					},
+				},
+			}
+
+			testAssets, cancel := getTaskRunController(t, d)
+			defer cancel()
+			clients := testAssets.Clients
+			if tc.deletePodError {
+				clients.Kube.PrependReactor("delete", "pods", func(action ktesting.Action) (bool, runtime.Object, error) {
+					return true, nil, errors.New("delete failed")
+				})
+			}
+
+			err := testAssets.Controller.Reconciler.Reconcile(testAssets.Ctx, getRunName(taskRun))
+			if tc.expectReconcileError {
+				if err == nil || !strings.Contains(err.Error(), "delete failed") {
+					t.Fatalf("Expected pod deletion error, got %v", err)
+				}
+			} else if requeue, _ := controller.IsRequeueKey(err); err != nil && !requeue {
+				t.Fatalf("Unexpected error reconciling: %v", err)
+			}
+
+			reconciledTR, err := clients.Pipeline.TektonV1().TaskRuns(taskRun.Namespace).Get(testAssets.Ctx, taskRun.Name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("Failed to get TaskRun: %v", err)
+			}
+
+			condition := reconciledTR.Status.GetCondition(apis.ConditionSucceeded)
+
+			switch {
+			case tc.alreadyCompleted:
+				if diff := cmp.Diff(taskRun.Status, reconciledTR.Status); diff != "" {
+					t.Errorf("Completed TaskRun status changed (-want +got):\n%s", diff)
+				}
+				for _, action := range clients.Kube.Actions() {
+					if action.Matches("create", "pods") || action.Matches("delete", "pods") {
+						t.Errorf("Unexpected pod action on completed TaskRun: %s", action.GetVerb())
+					}
+				}
+			case tc.expectReschedule:
+				if reconciledTR.Status.PodName != "" {
+					t.Errorf("Expected PodName to be cleared after reschedule, got %q", reconciledTR.Status.PodName)
+				}
+				if condition.Reason != v1.TaskRunReasonPodRescheduled.String() {
+					t.Errorf("Expected reason %q, got %q", v1.TaskRunReasonPodRescheduled, condition.Reason)
+				}
+				if !condition.IsUnknown() {
+					t.Errorf("Expected condition to be Unknown after reschedule, got %v", condition.Status)
+				}
+				got := reconciledTR.Annotations[v1.TaskRunPodRescheduleCountAnnotation]
+				if got != tc.expectAnnotation {
+					t.Errorf("Expected annotation %q = %q, got %q", v1.TaskRunPodRescheduleCountAnnotation, tc.expectAnnotation, got)
+				}
+				if reconciledTR.Status.StartTime == nil {
+					t.Errorf("Expected StartTime to be preserved across reschedules")
+				}
+				if reconciledTR.Status.CompletionTime != nil {
+					t.Errorf("Expected CompletionTime to be nil after reschedule")
+				}
+				if reconciledTR.Status.Steps != nil {
+					t.Errorf("Expected Steps to be cleared after reschedule, got %v", reconciledTR.Status.Steps)
+				}
+				if reconciledTR.Status.Sidecars != nil {
+					t.Errorf("Expected Sidecars to be cleared after reschedule, got %v", reconciledTR.Status.Sidecars)
+				}
+				if reconciledTR.Status.Results != nil {
+					t.Errorf("Expected Results to be cleared after reschedule, got %v", reconciledTR.Status.Results)
+				}
+				if reconciledTR.Status.Artifacts != nil {
+					t.Errorf("Expected Artifacts to be cleared after reschedule, got %v", reconciledTR.Status.Artifacts)
+				}
+			case tc.expectRetry:
+				if reconciledTR.Status.PodName != "" {
+					t.Errorf("Expected PodName to be cleared after retry, got %q", reconciledTR.Status.PodName)
+				}
+				if condition.Reason != v1.TaskRunReasonToBeRetried.String() {
+					t.Errorf("Expected reason %q after retry, got %q", v1.TaskRunReasonToBeRetried, condition.Reason)
+				}
+				if len(reconciledTR.Status.RetriesStatus) != 1 {
+					t.Errorf("Expected 1 retry status entry, got %d", len(reconciledTR.Status.RetriesStatus))
+				}
+			case tc.expectReconcileError:
+				if !condition.IsUnknown() || reconciledTR.Status.CompletionTime != nil || reconciledTR.Status.PodName != pod.Name {
+					t.Errorf("Expected TaskRun to remain active with pod %q after API error, got %+v", pod.Name, reconciledTR.Status)
+				}
+				if got := reconciledTR.Annotations[v1.TaskRunPodRescheduleCountAnnotation]; got != tc.rescheduleCount {
+					t.Errorf("Expected reschedule count %q after API error, got %q", tc.rescheduleCount, got)
+				}
+				if len(reconciledTR.Status.RetriesStatus) != 0 {
+					t.Errorf("Expected no retry status entries after API error, got %d", len(reconciledTR.Status.RetriesStatus))
+				}
+			default:
+				if !condition.IsFalse() || condition.Reason != tc.failureReason.String() {
+					t.Errorf("Expected terminal failure %q, got %v", tc.failureReason, condition)
+				}
+				if len(reconciledTR.Status.RetriesStatus) != 0 {
+					t.Errorf("Expected no retry status entries, got %d", len(reconciledTR.Status.RetriesStatus))
+				}
+			}
+		})
+	}
+}
+
+func TestIsReschedulableFailure(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		want   bool
+	}{
+		{v1.TaskRunReasonInitContainerFailed.String(), true},
+		{v1.TaskRunReasonInitContainerOOM.String(), true},
+		{v1.TaskRunReasonPodEvicted.String(), false},
+		{v1.TaskRunReasonStepFailed.String(), false},
+		{v1.TaskRunReasonStepOOM.String(), false},
+		{v1.TaskRunReasonSidecarFailed.String(), false},
+		{v1.TaskRunReasonFailed.String(), false},
+		{v1.TaskRunReasonCancelled.String(), false},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			if got := isReschedulableFailure(tc.reason); got != tc.want {
+				t.Errorf("isReschedulableFailure(%q) = %v, want %v", tc.reason, got, tc.want)
+			}
+		})
+	}
+}

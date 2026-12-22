@@ -121,6 +121,11 @@ const (
 	EnableTerminationMessageCompression = "enable-termination-message-compression"
 	// DefaultEnableTerminationMessageCompression is the default value for EnableTerminationMessageCompression
 	DefaultEnableTerminationMessageCompression = false
+	// EnablePodRescheduling is the flag to enable automatic rescheduling of TaskRun pods
+	// that fail because a Tekton-managed init container fails before any step code executes.
+	EnablePodRescheduling = "enable-pod-rescheduling"
+	// DefaultEnablePodRescheduling is the default value for EnablePodRescheduling
+	DefaultEnablePodRescheduling = false
 	// KeepStatusSpecDescriptions is the opt-out flag to retain documentation-only
 	// description fields in the status.taskSpec/status.pipelineSpec snapshots.
 	// They are stripped by default to reduce etcd usage; set this to "true" to
@@ -254,6 +259,7 @@ type FeatureFlags struct {
 	EnableKubernetesSidecar             bool   `json:"enableKubernetesSidecar,omitempty"`
 	EnableWaitExponentialBackoff        bool   `json:"enableWaitExponentialBackoff,omitempty"`
 	EnableTerminationMessageCompression bool   `json:"enableTerminationMessageCompression,omitempty"`
+	EnablePodRescheduling               bool   `json:"enablePodRescheduling,omitempty"`
 	KeepStatusSpecDescriptions          bool   `json:"keepStatusSpecDescriptions,omitempty"`
 	EnableSurfacePodEvents              bool   `json:"enableSurfacePodEvents,omitempty"`
 	// DeprecatedEnableTektonOCIBundles is maintained for backward compatibility
@@ -370,6 +376,9 @@ func NewFeatureFlagsFromMap(cfgMap map[string]string) (*FeatureFlags, error) {
 		return nil, err
 	}
 	if err := setPerFeatureFlag(EnableTerminationMessageCompression, DefaultEnableTerminationMessageCompressionFlag, &tc.EnableTerminationMessageCompression); err != nil {
+		return nil, err
+	}
+	if err := setFeature(EnablePodRescheduling, DefaultEnablePodRescheduling, &tc.EnablePodRescheduling); err != nil {
 		return nil, err
 	}
 	if err := setFeature(KeepStatusSpecDescriptions, DefaultKeepStatusSpecDescriptions, &tc.KeepStatusSpecDescriptions); err != nil {

@@ -164,6 +164,12 @@ data:
   #
   # See https://github.com/tektoncd/pipeline/issues/7691 for more info.
   enable-informer-cache-transforms: "true"
+  # Setting this flag to "true" will enable automatic rescheduling of TaskRun pods
+  # that fail because a Tekton-managed init container fails before any step code executes.
+  # The controller will retry pod creation up to 3 times before marking the TaskRun as failed.
+  # This does not consume the user's retry budget (spec.retries).
+  enable-pod-rescheduling: "false"
+
   # Documentation-only description fields are stripped from the
   # status.taskSpec/status.pipelineSpec snapshots by default to reduce etcd usage.
   # Set this flag to "true" to keep those descriptions during a migration window.
