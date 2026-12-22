@@ -37,4 +37,7 @@ const (
 	// init container after all content input artifacts have been downloaded.
 	// Steps check for this file to skip redundant downloads.
 	ArtifactsFetchedFile = ArtifactsDir + "/.fetched"
+	// SecretMaskDir is the directory where secret values are mounted
+	// for redaction from step logs when secret masking is enabled.
+	SecretMaskDir = "/tekton/secret-mask" //nolint:gosec // G101: not a credential, just a directory path
 )

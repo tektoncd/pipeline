@@ -38,6 +38,7 @@ type Config struct {
 	Tracing                *Tracing
 	WaitExponentialBackoff *WaitExponentialBackoff
 	ArtifactStorage        *ArtifactStorage
+	RedactPatterns         *RedactPatterns
 }
 
 // FromContext extracts a Config from the provided context.
@@ -70,6 +71,7 @@ func FromContextOrDefaults(ctx context.Context) *Config {
 			OCIAttachReferrers: true,
 			OCITagPattern:      DefaultTagPattern,
 		},
+		RedactPatterns: DefaultRedactPatterns.DeepCopy(),
 	}
 }
 
@@ -100,6 +102,7 @@ func NewStore(logger configmap.Logger, onAfterStore ...func(name string, value i
 				GetTracingConfigName():                NewTracingFromConfigMap,
 				GetWaitExponentialBackoffConfigName(): NewWaitExponentialBackoffFromConfigMap,
 				GetArtifactStorageConfigName():        NewArtifactStorageFromConfigMap,
+				GetRedactPatternsConfigName():         NewRedactPatternsFromConfigMap,
 			},
 			onAfterStore...,
 		),
@@ -153,6 +156,10 @@ func (s *Store) Load() *Config {
 			OCITagPattern:      DefaultTagPattern,
 		}
 	}
+	redactPatterns := s.UntypedLoad(GetRedactPatternsConfigName())
+	if redactPatterns == nil {
+		redactPatterns = DefaultRedactPatterns.DeepCopy()
+	}
 
 	return &Config{
 		Defaults:               defaults.(*Defaults).DeepCopy(),
@@ -163,5 +170,6 @@ func (s *Store) Load() *Config {
 		Events:                 events.(*Events).DeepCopy(),
 		WaitExponentialBackoff: waitExponentialBackoff.(*WaitExponentialBackoff).DeepCopy(),
 		ArtifactStorage:        artifactStorage.(*ArtifactStorage).DeepCopy(),
+		RedactPatterns:         redactPatterns.(*RedactPatterns).DeepCopy(),
 	}
 }
