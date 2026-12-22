@@ -12,6 +12,7 @@ weight: 406
 - [Specifying `pipelineSpec` in `Tasks`](#specifying-pipelinespec-in-pipelinetasks)
 - [Specifying `Parameters`](#specifying-parameters)
 - [Specifying `Workspaces`](#specifying-workspaces)
+- [Cancelling a PipelineRun](#cancelling-a-pipelinerun)
 - [Known Limitations](#known-limitations)
 
 ## Overview
@@ -160,6 +161,13 @@ spec:
       pipelineRef:
         name: security-scans
 ```
+
+## Cancelling a PipelineRun
+
+Immediate cancellation (`spec.status: Cancelled`) also requests immediate
+cancellation of active child `PipelineRun`s owned by the parent. Each child
+reconciles its own cancellation, so the parent can report `Cancelled` before
+all descendants have stopped. Completed child runs are left unchanged.
 
 ## Known Limitations
 

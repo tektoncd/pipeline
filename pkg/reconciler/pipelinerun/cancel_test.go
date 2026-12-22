@@ -18,10 +18,12 @@ package pipelinerun
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/tektoncd/pipeline/pkg/apis/config"
+	"github.com/tektoncd/pipeline/pkg/apis/pipeline"
 	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline/v1beta1"
 	_ "github.com/tektoncd/pipeline/pkg/pipelinerunmetrics/fake" // Make sure the pipelinerunmetrics are setup
@@ -30,9 +32,11 @@ import (
 	"github.com/tektoncd/pipeline/test/diff"
 	tracesdk "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
+	ktesting "k8s.io/client-go/testing"
 	"knative.dev/pkg/apis"
 	logtesting "knative.dev/pkg/logging/testing"
 )
@@ -359,6 +363,67 @@ func TestCancelPipelineRun(t *testing.T) {
 	}
 }
 
+func TestCancelPipelineRunCancelsOwnedChildPipelineRuns(t *testing.T) {
+	ctx, _ := ttesting.SetupFakeContext(t)
+	logger := logtesting.TestLogger(t)
+	pr := &v1.PipelineRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "parent", Namespace: "ns", UID: "parent-uid"},
+		Spec:       v1.PipelineRunSpec{Status: v1.PipelineRunSpecStatusCancelled},
+	}
+	child := &v1.PipelineRun{ObjectMeta: metav1.ObjectMeta{
+		Name: "child", Namespace: pr.Namespace, UID: "child-uid",
+		Labels:          createChildResourceLabels(pr, "nested", false),
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(pr, v1.SchemeGroupVersion.WithKind("PipelineRun"))},
+	}}
+	delete(child.Labels, pipeline.PipelineRunUIDLabelKey)
+	unowned := child.DeepCopy()
+	unowned.Name, unowned.UID = "previous-parent-child", "previous-parent-child-uid"
+	unowned.OwnerReferences[0].UID = "previous-parent-uid"
+	finished := child.DeepCopy()
+	finished.Name, finished.UID = "finished", "finished-uid"
+	finished.Status.MarkSucceeded("Succeeded", "finished")
+	pr.Status.ChildReferences = []v1.ChildStatusReference{{
+		TypeMeta: runtime.TypeMeta{Kind: pipelineRun}, Name: unowned.Name, PipelineTaskName: "nested",
+	}}
+	c, _ := test.SeedTestData(t, ctx, test.Data{PipelineRuns: []*v1.PipelineRun{pr, child, unowned, finished}})
+
+	conflict := true
+	c.Pipeline.PrependReactor("update", "pipelineruns", func(action ktesting.Action) (bool, runtime.Object, error) {
+		run := action.(ktesting.UpdateAction).GetObject().(*v1.PipelineRun)
+		if conflict && run.Name == child.Name {
+			return true, nil, kerrors.NewConflict(v1.Resource("pipelineruns"), run.Name, errors.New("concurrent child update"))
+		}
+		return false, nil, nil
+	})
+	if err := cancelPipelineRun(ctx, logger, pr, c.Pipeline); err == nil {
+		t.Fatal("expected child update conflict to require another reconcile")
+	}
+	if got := pr.Status.GetCondition(apis.ConditionSucceeded); !got.IsUnknown() || got.Reason != v1.PipelineRunReasonCouldntCancel.String() {
+		t.Fatalf("parent condition = %+v, want CouldntCancel", got)
+	}
+
+	conflict = false
+	if err := cancelPipelineRun(ctx, logger, pr, c.Pipeline); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []struct {
+		name   string
+		status v1.PipelineRunSpecStatus
+	}{{child.Name, v1.PipelineRunSpecStatusCancelled}, {unowned.Name, ""}, {finished.Name, ""}} {
+		run, err := c.Pipeline.TektonV1().PipelineRuns(pr.Namespace).Get(ctx, want.name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Spec.Status != want.status {
+			t.Errorf("PipelineRun %q spec.status = %q, want %q", want.name, run.Spec.Status, want.status)
+		}
+	}
+	if got := pr.Status.GetCondition(apis.ConditionSucceeded); !got.IsFalse() || got.Reason != v1.PipelineRunReasonCancelled.String() {
+		t.Errorf("parent condition = %+v, want Cancelled", got)
+	}
+}
+
 func TestGetChildObjectsFromPRStatusForTaskNames(t *testing.T) {
 	testCases := []struct {
 		name                   string
@@ -405,7 +470,7 @@ func TestGetChildObjectsFromPRStatusForTaskNames(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, _ := ttesting.SetupFakeContext(t)
-			trNames, customRunNames, err := getChildObjectsFromPRStatusForTaskNames(ctx, tc.prStatus, tc.taskNames)
+			trNames, customRunNames, err := getChildObjectsFromPRStatusForTaskNames(ctx, tc.prStatus, tc.taskNames, false)
 
 			if tc.hasError {
 				if err == nil {
