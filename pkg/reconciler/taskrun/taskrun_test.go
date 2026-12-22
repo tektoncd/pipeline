@@ -6894,6 +6894,113 @@ status:
 	}
 }
 
+// TestReconcileStopSidecarsErrorKeepsSucceeded covers #11157: a Succeeded TaskRun
+// whose sidecar stop fails must stay Succeeded and must not retry its steps. The
+// reconcile returns the error so the sidecar stop is retried with backoff.
+func TestReconcileStopSidecarsErrorKeepsSucceeded(t *testing.T) {
+	sidecarTask := &v1.Task{
+		ObjectMeta: objectMeta("test-task-stop-sidecar-error", "foo"),
+		Spec: v1.TaskSpec{
+			Steps: []v1.Step{simpleStep},
+			Sidecars: []v1.Sidecar{{
+				Name:  "sidecar1",
+				Image: "image-id",
+			}},
+		},
+	}
+
+	taskRun := parse.MustParseV1TaskRun(t, `
+metadata:
+  name: test-taskrun-stop-sidecar-error
+  namespace: foo
+spec:
+  retries: 1
+  taskRef:
+    name: test-task-stop-sidecar-error
+status:
+  podName: test-taskrun-stop-sidecar-error-pod
+  startTime: "2000-01-01T01:01:01Z"
+  conditions:
+  - message: Build succeeded
+    reason: Build succeeded
+    status: "True"
+    type: Succeeded
+  sidecars:
+  - name: sidecar1
+    container: sidecar-sidecar1
+    running:
+      startedAt: "2000-01-01T01:01:01Z"
+`)
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-taskrun-stop-sidecar-error-pod",
+			Namespace: "foo",
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{
+				{Name: "step-do-something", Image: "my-step-image"},
+				{Name: "sidecar1", Image: "image-id"},
+				{Name: "injected-sidecar", Image: "some-image"},
+			},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name:  "step-do-something",
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}},
+				},
+				{
+					Name:  "sidecar-sidecar1",
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}},
+				},
+				{
+					Name:  "injected-sidecar",
+					State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+				},
+			},
+		},
+	}
+
+	d := test.Data{
+		Pods:     []*corev1.Pod{pod},
+		TaskRuns: []*v1.TaskRun{taskRun},
+		Tasks:    []*v1.Task{sidecarTask},
+	}
+
+	testAssets, cancel := getTaskRunController(t, d)
+	defer cancel()
+	clients := testAssets.Clients
+
+	patchErr := apierrors.NewForbidden(corev1.Resource("pods"), pod.Name, errors.New("pod updates are not allowed"))
+	patchAttempted := false
+	clients.Kube.PrependReactor("patch", "pods", func(action ktesting.Action) (bool, runtime.Object, error) {
+		patchAttempted = true
+		return true, nil, patchErr
+	})
+
+	reconcileErr := testAssets.Controller.Reconciler.Reconcile(testAssets.Ctx, getRunName(taskRun))
+	if reconcileErr == nil {
+		t.Fatalf("expected reconcile to return an error so the sidecar stop is retried")
+	}
+	if !patchAttempted {
+		t.Fatalf("expected reconciler to patch the pod to stop its sidecars")
+	}
+
+	reconciledRun, err := clients.Pipeline.TektonV1().TaskRuns(taskRun.Namespace).Get(testAssets.Ctx, taskRun.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("getting TaskRun: %v", err)
+	}
+	condition := reconciledRun.Status.GetCondition(apis.ConditionSucceeded)
+	if condition == nil || !condition.IsTrue() {
+		t.Errorf("TaskRun condition = %v, want Succeeded (True)", condition)
+	}
+	if len(reconciledRun.Status.RetriesStatus) != 0 {
+		t.Errorf("TaskRun retried failed steps: retriesStatus has %d entries", len(reconciledRun.Status.RetriesStatus))
+	}
+}
+
 func Test_validateTaskSpecRequestResources_ValidResources(t *testing.T) {
 	tcs := []struct {
 		name     string
