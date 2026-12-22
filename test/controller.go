@@ -342,7 +342,7 @@ func PrependResourceVersionReactor(f *ktesting.Fake) {
 
 // EnsureConfigurationConfigMapsExist makes sure all the configmaps exists.
 func EnsureConfigurationConfigMapsExist(d *Data) {
-	var defaultsExists, featureFlagsExists, metricsExists, spireconfigExists, eventsExists, tracingExists, backoffExists, artifactStorageExists bool
+	var defaultsExists, featureFlagsExists, metricsExists, spireconfigExists, eventsExists, tracingExists, backoffExists, artifactStorageExists, redactPatternsExists bool
 	for _, cm := range d.ConfigMaps {
 		if cm.Name == config.GetDefaultsConfigName() {
 			defaultsExists = true
@@ -367,6 +367,9 @@ func EnsureConfigurationConfigMapsExist(d *Data) {
 		}
 		if cm.Name == config.GetArtifactStorageConfigName() {
 			artifactStorageExists = true
+		}
+		if cm.Name == config.GetRedactPatternsConfigName() {
+			redactPatternsExists = true
 		}
 	}
 	if !defaultsExists {
@@ -414,6 +417,12 @@ func EnsureConfigurationConfigMapsExist(d *Data) {
 	if !artifactStorageExists {
 		d.ConfigMaps = append(d.ConfigMaps, &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Name: config.GetArtifactStorageConfigName(), Namespace: system.Namespace()},
+			Data:       map[string]string{},
+		})
+	}
+	if !redactPatternsExists {
+		d.ConfigMaps = append(d.ConfigMaps, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: config.GetRedactPatternsConfigName(), Namespace: system.Namespace()},
 			Data:       map[string]string{},
 		})
 	}

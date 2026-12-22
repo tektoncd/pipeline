@@ -54,6 +54,7 @@ func TestStoreLoadWithContext(t *testing.T) {
 		Tracing:                expectedTracingConfig,
 		WaitExponentialBackoff: expectedWaitExponentialBackoffConfig,
 		ArtifactStorage:        expectedArtifactStorageConfig,
+		RedactPatterns:         config.DefaultRedactPatterns.DeepCopy(),
 	}
 
 	store := config.NewStore(logtesting.TestLogger(t))
@@ -88,6 +89,7 @@ func TestStoreLoadWithContext_Empty(t *testing.T) {
 			OCIAttachReferrers: true,
 			OCITagPattern:      config.DefaultTagPattern,
 		},
+		RedactPatterns: config.DefaultRedactPatterns.DeepCopy(),
 	}
 
 	store := config.NewStore(logtesting.TestLogger(t))
