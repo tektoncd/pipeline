@@ -20191,7 +20191,7 @@ func TestCreateChildResourceAnnotations_FiltersAutoCleanupPVC(t *testing.T) {
 			pr := &v1.PipelineRun{}
 			pr.ObjectMeta.Annotations = tc.annotations
 
-			got := createChildResourceAnnotations(pr)
+			got := createChildResourceAnnotations(t.Context(), pr, nil, SpanContextAnnotation)
 			if d := cmp.Diff(tc.expected, got); d != "" {
 				t.Errorf("createChildResourceAnnotations() mismatch (-want +got):\n%s", d)
 			}
