@@ -160,6 +160,14 @@ func (c *Reconciler) observePodEventState(tr *v1.TaskRun, pod *corev1.Pod) {
 }
 
 func (c *Reconciler) beginPodEventLookup(tr *v1.TaskRun, pod *corev1.Pod) bool {
+	condition := tr.Status.GetCondition(apis.ConditionSucceeded)
+	if condition != nil && podconvert.IsLastObservedPodWarning(condition.Message) {
+		if c.hasCurrentPodWarning(tr, pod) {
+			return false
+		}
+		// Don't carry a warning from an unverified Pod UID into the next status.
+		condition.Message = ""
+	}
 	if pod.UID == "" {
 		return false
 	}
@@ -330,6 +338,7 @@ func (c *Reconciler) ReconcileKind(ctx context.Context, tr *v1.TaskRun) (reconci
 	defer rootSpan.End()
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "TaskRun:ReconcileKind")
 	defer span.End()
+	defer func() { recordSpanError(span, reconcileErr) }()
 
 	// Everything the attribute needs is set up here rather than above, so a
 	// reconcile whose span does not record pays for none of it. Recording is
@@ -683,9 +692,10 @@ func newNativeSidecarFromCluster(client kubernetes.Interface, log *zap.SugaredLo
 	})
 }
 
-func (c *Reconciler) stopSidecars(ctx context.Context, tr *v1.TaskRun) error {
+func (c *Reconciler) stopSidecars(ctx context.Context, tr *v1.TaskRun) (err error) {
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "stopSidecars")
 	defer span.End()
+	defer func() { recordSpanError(span, err) }()
 	logger := logging.FromContext(ctx)
 	// do not continue without knowing the associated pod
 	if tr.Status.PodName == "" {
@@ -726,9 +736,10 @@ func (c *Reconciler) stopSidecars(ctx context.Context, tr *v1.TaskRun) error {
 	return nil
 }
 
-func (c *Reconciler) emitReconcileEvents(ctx context.Context, tr *v1.TaskRun, beforeCondition *apis.Condition, previousError error) error {
+func (c *Reconciler) emitReconcileEvents(ctx context.Context, tr *v1.TaskRun, beforeCondition *apis.Condition, previousError error) (err error) {
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "emitReconcileEvents")
 	defer span.End()
+	defer func() { recordSpanError(span, err) }()
 
 	afterCondition := tr.Status.GetCondition(apis.ConditionSucceeded)
 	if afterCondition.IsFalse() && !tr.IsCancelled() && tr.IsRetriable() {
@@ -750,9 +761,12 @@ func (c *Reconciler) emitReconcileEvents(ctx context.Context, tr *v1.TaskRun, be
 // the key to be re-queued directly.
 // `prepare` returns spec and resources. The resolved TaskSpec is stored in the
 // TaskRun.Status so we don't need to re-fetch and re-validate it at every reconcile.
-func (c *Reconciler) prepare(ctx context.Context, tr *v1.TaskRun) (*v1.TaskSpec, *resources.ResolvedTask, error) {
+//
+//nolint:maintidx // prepare is existing reconciler flow; this change only threads tracing errors through it.
+func (c *Reconciler) prepare(ctx context.Context, tr *v1.TaskRun) (taskSpec *v1.TaskSpec, resolvedTask *resources.ResolvedTask, err error) {
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "prepare")
 	defer span.End()
+	defer func() { recordSpanError(span, err) }()
 	logger := logging.FromContext(ctx)
 	tr.SetDefaults(ctx)
 
@@ -961,13 +975,13 @@ func (c *Reconciler) prepare(ctx context.Context, tr *v1.TaskRun) (*v1.TaskSpec,
 // It reports errors back to Reconcile, it updates the taskrun status in case of
 // error but it does not sync updates back to etcd. It does not emit events.
 // `reconcile` consumes spec and resources returned by `prepare`
-func (c *Reconciler) reconcile(ctx context.Context, tr *v1.TaskRun, rtr *resources.ResolvedTask) error {
+func (c *Reconciler) reconcile(ctx context.Context, tr *v1.TaskRun, rtr *resources.ResolvedTask) (err error) {
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "reconcile")
 	defer span.End()
+	defer func() { recordSpanError(span, err) }()
 
 	logger := logging.FromContext(ctx)
 	recorder := controller.GetEventRecorder(ctx)
-	var err error
 
 	// Get the TaskRun's Pod if it should have one. Otherwise, create the Pod.
 	var pod *corev1.Pod
@@ -1059,25 +1073,9 @@ func (c *Reconciler) reconcile(ctx context.Context, tr *v1.TaskRun, rtr *resourc
 		}
 	}
 
-	lookupPodEvents := false
-	lookupAttempted := false
-	if config.FromContextOrDefaults(ctx).FeatureFlags.EnableSurfacePodEvents && shouldLookupPodEvents(pod) {
-		condition := tr.Status.GetCondition(apis.ConditionSucceeded)
-		if condition != nil && podconvert.IsLastObservedPodWarning(condition.Message) && c.hasCurrentPodWarning(tr, pod) {
-			// The warning was produced for this Pod UID and remains the best
-			// available diagnosis until the Pod reports a useful one.
-		} else {
-			// A prefix alone does not prove that the warning belongs to this Pod.
-			// Prevent the Pod status renderer from carrying it forward while a
-			// current-UID lookup is pending, exhausted, or being re-established.
-			if condition != nil && podconvert.IsLastObservedPodWarning(condition.Message) {
-				condition.Message = ""
-			}
-			lookupPodEvents = c.beginPodEventLookup(tr, pod)
-			lookupAttempted = lookupPodEvents
-		}
-	}
-	if !lookupPodEvents {
+	lookupAttempted := config.FromContextOrDefaults(ctx).FeatureFlags.EnableSurfacePodEvents &&
+		shouldLookupPodEvents(pod) && c.beginPodEventLookup(tr, pod)
+	if !lookupAttempted {
 		ctx = podconvert.WithPodEventLookup(ctx, false)
 	}
 
@@ -1123,9 +1121,10 @@ func (c *Reconciler) reconcile(ctx context.Context, tr *v1.TaskRun, rtr *resourc
 	return nil
 }
 
-func (c *Reconciler) updateTaskRunWithDefaultWorkspaces(ctx context.Context, tr *v1.TaskRun, taskSpec *v1.TaskSpec) error {
+func (c *Reconciler) updateTaskRunWithDefaultWorkspaces(ctx context.Context, tr *v1.TaskRun, taskSpec *v1.TaskSpec) (err error) {
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "updateTaskRunWithDefaultWorkspaces")
 	defer span.End()
+	defer func() { recordSpanError(span, err) }()
 	configMap := config.FromContextOrDefaults(ctx)
 	defaults := configMap.Defaults
 	if defaults.DefaultTaskRunWorkspaceBinding != "" {
@@ -1167,12 +1166,7 @@ func (c *Reconciler) updateTaskRunWithDefaultWorkspaces(ctx context.Context, tr 
 func (c *Reconciler) syncMetadata(ctx context.Context, tr *v1.TaskRun) (err error) {
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "syncMetadata")
 	defer span.End()
-	defer func() {
-		if err != nil {
-			span.SetStatus(codes.Error, err.Error())
-			span.RecordError(err)
-		}
-	}()
+	defer func() { recordSpanError(span, err) }()
 
 	existing, err := c.taskRunLister.TaskRuns(tr.Namespace).Get(tr.Name)
 	if err != nil {
@@ -1236,9 +1230,10 @@ func (c *Reconciler) handlePodCreationError(tr *v1.TaskRun, err error) error {
 // If a pod is associated to the TaskRun, it stops it
 // failTaskRun function may return an error in case the pod could not be deleted
 // failTaskRun may update the local TaskRun status, but it won't push the updates to etcd
-func (c *Reconciler) failTaskRun(ctx context.Context, tr *v1.TaskRun, reason v1.TaskRunReason, message string) error {
+func (c *Reconciler) failTaskRun(ctx context.Context, tr *v1.TaskRun, reason v1.TaskRunReason, message string) (err error) {
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "failTaskRun")
 	defer span.End()
+	defer func() { recordSpanError(span, err) }()
 	logger := logging.FromContext(ctx)
 
 	logger.Warnf("stopping task run %q because of %q", tr.Name, reason)
@@ -1259,7 +1254,6 @@ func (c *Reconciler) failTaskRun(ctx context.Context, tr *v1.TaskRun, reason v1.
 	// See https://github.com/tektoncd/pipeline/issues/8293 for more details.
 	terminateStepsInPod(tr, reason)
 
-	var err error
 	if (reason == v1.TaskRunReasonCancelled || reason == v1.TaskRunReasonTimedOut) && (config.FromContextOrDefaults(ctx).FeatureFlags.EnableKeepPodOnCancel) {
 		logger.Infof("Canceling task run %q by entrypoint, Reason: %s", tr.Name, reason)
 		err = podconvert.CancelPod(ctx, c.KubeClientSet, tr.Namespace, tr.Status.PodName)
@@ -1385,15 +1379,10 @@ func terminateStepsInPod(tr *v1.TaskRun, taskRunReason v1.TaskRunReason) {
 
 // createPod creates a Pod based on the Task's configuration, with pvcName as a volumeMount
 // TODO(dibyom): Refactor resource setup/substitution logic to its own function in the resources package
-func (c *Reconciler) createPod(ctx context.Context, ts *v1.TaskSpec, tr *v1.TaskRun, rtr *resources.ResolvedTask, workspaceVolumes map[string]corev1.Volume) (_ *corev1.Pod, err error) {
+func (c *Reconciler) createPod(ctx context.Context, ts *v1.TaskSpec, tr *v1.TaskRun, rtr *resources.ResolvedTask, workspaceVolumes map[string]corev1.Volume) (pod *corev1.Pod, err error) {
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "createPod")
 	defer span.End()
-	defer func() {
-		if err != nil {
-			span.SetStatus(codes.Error, err.Error())
-			span.RecordError(err)
-		}
-	}()
+	defer func() { recordSpanError(span, err) }()
 	logger := logging.FromContext(ctx)
 
 	// We don't want to mutate tr.Status.TaskSpec inside
@@ -1443,7 +1432,7 @@ func (c *Reconciler) createPod(ctx context.Context, ts *v1.TaskSpec, tr *v1.Task
 		KubeClient:      c.KubeClientSet,
 		EntrypointCache: c.entrypointCache,
 	}
-	pod, err := podbuilder.Build(ctx, tr, *ts,
+	pod, err = podbuilder.Build(ctx, tr, *ts,
 		defaultresourcerequirements.NewTransformer(ctx),
 		computeresources.NewTransformer(ctx, tr.Namespace, c.limitrangeLister),
 		affinityassistant.NewTransformer(ctx, tr.Annotations),
