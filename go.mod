@@ -8,6 +8,7 @@ require (
 	github.com/allegro/bigcache/v3 v3.2.0
 	github.com/cloudevents/sdk-go/v2 v2.16.2
 	github.com/elastic/crd-ref-docs v0.3.0
+	github.com/evanphx/json-patch/v5 v5.9.11
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/goccy/kpoward v0.1.0
 	github.com/google/go-cmp v0.7.0
@@ -25,7 +26,7 @@ require (
 	github.com/sigstore/sigstore/pkg/signature/kms/azure v1.11.4
 	github.com/sigstore/sigstore/pkg/signature/kms/gcp v1.11.4
 	github.com/sigstore/sigstore/pkg/signature/kms/hashivault v1.11.4
-	github.com/spiffe/go-spiffe/v2 v2.10.0
+	github.com/spiffe/go-spiffe/v2 v2.11.0
 	github.com/spiffe/spire-api-sdk v1.16.1
 	github.com/stretchr/testify v1.12.1
 	github.com/tektoncd/plumbing v0.0.0-20220817140952-3da8ce01aeeb
@@ -109,7 +110,6 @@ require (
 	github.com/docker/cli v29.7.2+incompatible // indirect
 	github.com/docker/docker-credential-helpers v0.9.5 // indirect
 	github.com/emicklei/go-restful/v3 v3.13.0 // indirect
-	github.com/evanphx/json-patch/v5 v5.9.11 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/fxamacker/cbor/v2 v2.9.1 // indirect
 	github.com/gaganhr94/docker-credential-acr v1.0.2 // indirect

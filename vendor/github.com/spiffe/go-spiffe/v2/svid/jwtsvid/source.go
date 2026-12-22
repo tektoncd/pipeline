@@ -11,6 +11,10 @@ type Params struct {
 	Audience       string
 	ExtraAudiences []string
 	Subject        spiffeid.ID
+
+	// Hint selects the JWT-SVID with this hint. Fetching fails if none
+	// matches. Sources must honor it or fail.
+	Hint string
 }
 
 // Source represents a source of JWT-SVIDs.

@@ -58,7 +58,9 @@ func (s *JWTSource) Close() error {
 }
 
 // FetchJWTSVID fetches a JWT-SVID from the source with the given parameters.
-// It implements the jwtsvid.Source interface.
+// It implements the jwtsvid.Source interface. When params.Hint is set, the
+// JWT-SVID with that hint is returned, and the picker configured with
+// WithDefaultJWTSVIDPicker is not used.
 func (s *JWTSource) FetchJWTSVID(ctx context.Context, params jwtsvid.Params) (*jwtsvid.SVID, error) {
 	if err := s.checkClosed(); err != nil {
 		return nil, err
@@ -68,7 +70,7 @@ func (s *JWTSource) FetchJWTSVID(ctx context.Context, params jwtsvid.Params) (*j
 		svid *jwtsvid.SVID
 		err  error
 	)
-	if s.picker == nil {
+	if s.picker == nil || params.Hint != "" {
 		svid, err = s.watcher.client.FetchJWTSVID(ctx, params)
 	} else {
 		svids, err := s.watcher.client.FetchJWTSVIDs(ctx, params)
@@ -76,6 +78,9 @@ func (s *JWTSource) FetchJWTSVID(ctx context.Context, params jwtsvid.Params) (*j
 			return svid, err
 		}
 		svid = s.picker(svids)
+		if svid == nil {
+			return nil, wrapJwtsourceErr(errors.New("JWT-SVID picker returned nil"))
+		}
 	}
 
 	return svid, err
@@ -105,9 +110,14 @@ func (s *JWTSource) GetJWTBundleForTrustDomain(trustDomain spiffeid.TrustDomain)
 }
 
 // WaitUntilUpdated waits until the source is updated or the context is done,
-// in which case ctx.Err() is returned.
+// in which case ctx.Err() is returned. If the source is closed, or is closed
+// while waiting, an error is returned.
 func (s *JWTSource) WaitUntilUpdated(ctx context.Context) error {
-	return s.watcher.WaitUntilUpdated(ctx)
+	err := s.watcher.WaitUntilUpdated(ctx)
+	if errors.Is(err, errSourceClosed) {
+		return wrapJwtsourceErr(err)
+	}
+	return err
 }
 
 // Updated returns a channel that is sent on whenever the source is updated.

@@ -97,7 +97,8 @@ type X509SourceOption interface {
 // WithDefaultJWTSVIDPicker provides a function that is used to determine the
 // default JWT-SVID when more than one is provided by the Workload API. By
 // default, the first JWT-SVID in the list returned by the Workload API is
-// used.
+// used. The picker is not used when the jwtsvid.Params passed to
+// FetchJWTSVID set a Hint.
 func WithDefaultJWTSVIDPicker(picker func([]*jwtsvid.SVID) *jwtsvid.SVID) JWTSourceOption {
 	return withDefaultJWTSVIDPicker{picker: picker}
 }

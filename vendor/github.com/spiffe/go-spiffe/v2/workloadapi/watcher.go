@@ -9,6 +9,10 @@ import (
 	"github.com/spiffe/go-spiffe/v2/svid/jwtsvid"
 )
 
+// errSourceClosed is returned by waitUntilUpdated once the watcher has been
+// closed. Sources wrap it with their own prefix.
+var errSourceClosed = errors.New("source is closed")
+
 // watcherBase holds the goroutine lifecycle and update-notification machinery
 // shared by watcher and WITSource.
 type watcherBase struct {
@@ -18,12 +22,14 @@ type watcherBase struct {
 	closed    bool
 	closeErr  error
 	updatedCh chan struct{}
+	closedCh  chan struct{}
 }
 
 func newWatcherBase() watcherBase {
 	return watcherBase{
 		cancel:    func() {},
 		updatedCh: make(chan struct{}, 1),
+		closedCh:  make(chan struct{}),
 	}
 }
 
@@ -42,9 +48,19 @@ func (b *watcherBase) triggerUpdated() {
 }
 
 func (b *watcherBase) waitUntilUpdated(ctx context.Context) error {
+	// Check for Close first, so that an update still pending when the
+	// watcher was closed is not reported as a successful update.
+	select {
+	case <-b.closedCh:
+		return errSourceClosed
+	default:
+	}
+
 	select {
 	case <-b.updatedCh:
 		return nil
+	case <-b.closedCh:
+		return errSourceClosed
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -60,6 +76,11 @@ func (b *watcherBase) closeBase(clientCloser func() error) error {
 	b.closeMtx.Lock()
 	defer b.closeMtx.Unlock()
 	if !b.closed {
+		// Wake up any goroutine blocked in waitUntilUpdated before waiting
+		// for the background goroutines to exit.
+		if b.closedCh != nil {
+			close(b.closedCh)
+		}
 		b.cancel()
 		b.wg.Wait()
 		if clientCloser != nil {
