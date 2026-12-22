@@ -1446,7 +1446,7 @@
       "properties": {
         "computeResources": {
           "description": "Compute resources to use for this TaskRun",
-          "$ref": "#/definitions/v1.ResourceRequirements"
+          "$ref": "#/definitions/v1.TaskRunComputeResources"
         },
         "metadata": {
           "$ref": "#/definitions/v1beta1.PipelineTaskMetadata"
@@ -2866,7 +2866,7 @@
       "properties": {
         "computeResources": {
           "description": "Compute resources to use for this TaskRun",
-          "$ref": "#/definitions/v1.ResourceRequirements"
+          "$ref": "#/definitions/v1.TaskRunComputeResources"
         },
         "debug": {
           "$ref": "#/definitions/v1beta1.TaskRunDebug"

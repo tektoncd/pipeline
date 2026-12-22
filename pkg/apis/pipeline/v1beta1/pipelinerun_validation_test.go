@@ -27,6 +27,7 @@ import (
 	"github.com/tektoncd/pipeline/pkg/apis/config"
 	cfgtesting "github.com/tektoncd/pipeline/pkg/apis/config/testing"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline/pod"
+	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline/v1beta1"
 	"github.com/tektoncd/pipeline/test/diff"
 	corev1 "k8s.io/api/core/v1"
@@ -1245,9 +1246,9 @@ func TestPipelineRunSpec_Invalidate(t *testing.T) {
 							},
 						},
 					},
-					ComputeResources: &corev1.ResourceRequirements{
+					ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 						Requests: corev1.ResourceList{corev1.ResourceMemory: corev1resources.MustParse("2Gi")},
-					},
+					}},
 				},
 			},
 		},
@@ -1263,9 +1264,9 @@ func TestPipelineRunSpec_Invalidate(t *testing.T) {
 			TaskRunSpecs: []v1beta1.PipelineTaskRunSpec{
 				{
 					PipelineTaskName: "bar",
-					ComputeResources: &corev1.ResourceRequirements{
+					ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 						Requests: corev1.ResourceList{corev1.ResourceMemory: corev1resources.MustParse("2Gi")},
-					},
+					}},
 				},
 			},
 		},
@@ -1310,9 +1311,9 @@ func TestPipelineRunSpec_Validate(t *testing.T) {
 			PipelineRef: &v1beta1.PipelineRef{Name: "pipeline"},
 			TaskRunSpecs: []v1beta1.PipelineTaskRunSpec{{
 				PipelineTaskName: "pipelineTask",
-				ComputeResources: &corev1.ResourceRequirements{
+				ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{corev1.ResourceMemory: corev1resources.MustParse("2Gi")},
-				},
+				}},
 			}},
 		},
 		withContext: cfgtesting.EnableBetaAPIFields,
@@ -1325,9 +1326,9 @@ func TestPipelineRunSpec_Validate(t *testing.T) {
 				StepOverrides: []v1beta1.TaskRunStepOverride{{
 					Name: "stepOverride",
 				}},
-				ComputeResources: &corev1.ResourceRequirements{
+				ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{corev1.ResourceMemory: corev1resources.MustParse("2Gi")},
-				},
+				}},
 			}},
 		},
 		withContext: cfgtesting.EnableAlphaAPIFields,
@@ -1340,9 +1341,9 @@ func TestPipelineRunSpec_Validate(t *testing.T) {
 				StepOverrides: []v1beta1.TaskRunStepOverride{{
 					Name: "stepOverride",
 				}},
-				ComputeResources: &corev1.ResourceRequirements{
+				ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{corev1.ResourceMemory: corev1resources.MustParse("2Gi")},
-				},
+				}},
 				SidecarOverrides: []v1beta1.TaskRunSidecarOverride{{
 					Name: "sidecar",
 					Resources: corev1.ResourceRequirements{

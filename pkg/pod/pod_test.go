@@ -2932,6 +2932,7 @@ func TestPodBuild_TaskLevelResourceRequirements(t *testing.T) {
 		ts                       v1.TaskSpec
 		trs                      v1.TaskRunSpec
 		expectedComputeResources []ExpectedComputeResources
+		wantPodResources         *corev1.ResourceRequirements
 	}{{
 		desc: "overwrite stepTemplate resources requirements",
 		ts: v1.TaskSpec{
@@ -2954,12 +2955,12 @@ func TestPodBuild_TaskLevelResourceRequirements(t *testing.T) {
 			},
 		},
 		trs: v1.TaskRunSpec{
-			ComputeResources: &corev1.ResourceRequirements{
+			ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceCPU:    resource.MustParse("2"),
 					corev1.ResourceMemory: resource.MustParse("2Gi"),
 				},
-			},
+			}},
 		},
 		expectedComputeResources: []ExpectedComputeResources{{
 			name: "step-1st-step",
@@ -3004,12 +3005,12 @@ func TestPodBuild_TaskLevelResourceRequirements(t *testing.T) {
 			}},
 		},
 		trs: v1.TaskRunSpec{
-			ComputeResources: &corev1.ResourceRequirements{
+			ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceCPU:    resource.MustParse("2"),
 					corev1.ResourceMemory: resource.MustParse("2Gi"),
 				},
-			},
+			}},
 		},
 		expectedComputeResources: []ExpectedComputeResources{{
 			name: "step-1st-step",
@@ -3049,12 +3050,12 @@ func TestPodBuild_TaskLevelResourceRequirements(t *testing.T) {
 			}},
 		},
 		trs: v1.TaskRunSpec{
-			ComputeResources: &corev1.ResourceRequirements{
+			ComputeResources: &v1.TaskRunComputeResources{ResourceRequirements: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceCPU:    resource.MustParse("2"),
 					corev1.ResourceMemory: resource.MustParse("2Gi"),
 				},
-			},
+			}},
 		},
 		expectedComputeResources: []ExpectedComputeResources{{
 			name: "step-1st-step",
@@ -3075,6 +3076,24 @@ func TestPodBuild_TaskLevelResourceRequirements(t *testing.T) {
 				},
 			},
 		}},
+	}, {
+		desc: "pod-level resources",
+		ts: v1.TaskSpec{Steps: []v1.Step{{
+			Name: "1st-step", Image: "image", Command: []string{"cmd"},
+			ComputeResources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("100Mi")}},
+		}, {Name: "2nd-step", Image: "image", Command: []string{"cmd"}}}},
+		trs: v1.TaskRunSpec{
+			ComputeResources: &v1.TaskRunComputeResources{PodLevel: true, ResourceRequirements: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+			}},
+		},
+		expectedComputeResources: []ExpectedComputeResources{{
+			name:                 "step-1st-step",
+			ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("100Mi")}},
+		}, {name: "step-2nd-step"}},
+		wantPodResources: &corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+		},
 	}}
 
 	for _, tc := range testcases {
@@ -3111,6 +3130,9 @@ func TestPodBuild_TaskLevelResourceRequirements(t *testing.T) {
 
 			if err := verifyTaskLevelComputeResources(tc.expectedComputeResources, gotPod.Spec.Containers); err != nil {
 				t.Errorf("verifyTaskLevelComputeResources: %v", err)
+			}
+			if d := cmp.Diff(tc.wantPodResources, gotPod.Spec.Resources, resourceQuantityCmp); d != "" {
+				t.Errorf("Pod resources %s", diff.PrintWantGot(d))
 			}
 		})
 	}
