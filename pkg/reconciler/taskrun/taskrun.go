@@ -430,6 +430,9 @@ func (c *Reconciler) ReconcileKind(ctx context.Context, tr *v1.TaskRun) (reconci
 		span.SetAttributes(attribute.String("reason", "Cancelled"))
 		message := fmt.Sprintf("TaskRun %q was cancelled. %s", tr.Name, tr.Spec.StatusMessage)
 		message = appendPreviousConditionContext(before, message)
+		if c.hasCurrentPodWarningForTaskRun(tr) {
+			message = appendLastObservedPodWarning(before, message)
+		}
 		err := c.failTaskRun(ctx, tr, v1.TaskRunReasonCancelled, message)
 		return c.emitReconcileEvents(ctx, tr, before, err)
 	}
