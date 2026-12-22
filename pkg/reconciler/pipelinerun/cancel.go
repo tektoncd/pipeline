@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tektoncd/pipeline/pkg/apis/pipeline"
 	pipelineErrors "github.com/tektoncd/pipeline/pkg/apis/pipeline/errors"
 	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline/v1beta1"
@@ -34,6 +35,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"knative.dev/pkg/apis"
@@ -107,7 +109,7 @@ func cancelTaskRun(ctx context.Context, taskRunName string, namespace string, cl
 	return err
 }
 
-// cancelPipelineRun marks the PipelineRun as cancelled and any resolved TaskRun(s) too.
+// cancelPipelineRun requests cancellation of active children and marks the parent cancelled.
 func cancelPipelineRun(ctx context.Context, logger *zap.SugaredLogger, pr *v1.PipelineRun, clientSet clientset.Interface) error {
 	ctx, span := tracerFromContext(ctx).Start(ctx, "cancelPipelineRun")
 	defer span.End()
@@ -117,8 +119,9 @@ func cancelPipelineRun(ctx context.Context, logger *zap.SugaredLogger, pr *v1.Pi
 	)
 
 	errs := cancelPipelineTaskRuns(ctx, logger, pr, clientSet)
+	errs = append(errs, cancelChildPipelineRuns(ctx, pr, clientSet)...)
 
-	// If we successfully cancelled all the TaskRuns and Runs, we can consider the PipelineRun cancelled.
+	// Once cancellation has been requested for all children, mark the parent cancelled.
 	if len(errs) == 0 {
 		reason := v1.PipelineRunReasonCancelled
 
@@ -137,13 +140,43 @@ func cancelPipelineRun(ctx context.Context, logger *zap.SugaredLogger, pr *v1.Pi
 			Type:    apis.ConditionSucceeded,
 			Status:  corev1.ConditionUnknown,
 			Reason:  v1.PipelineRunReasonCouldntCancel.String(),
-			Message: fmt.Sprintf("PipelineRun %q was cancelled but had errors trying to cancel TaskRuns and/or Runs: %s", pr.Name, e),
+			Message: fmt.Sprintf("PipelineRun %q was cancelled but had errors trying to cancel TaskRuns, CustomRuns, or child PipelineRuns: %s", pr.Name, e),
 		})
-		err := fmt.Errorf("error(s) from cancelling TaskRun(s) from PipelineRun %s: %s", pr.Name, e)
+		err := fmt.Errorf("error(s) from cancelling children of PipelineRun %s: %s", pr.Name, e)
 		recordSpanError(span, err)
 		return err
 	}
 	return nil
+}
+
+func cancelChildPipelineRuns(ctx context.Context, pr *v1.PipelineRun, clientSet clientset.Interface) []string {
+	if pr.UID == "" {
+		return nil
+	}
+	runs := clientSet.TektonV1().PipelineRuns(pr.Namespace)
+	// Cancellation can arrive before the parent records a new child in status.
+	children, err := runs.List(ctx, metav1.ListOptions{
+		LabelSelector: labels.Set{pipeline.PipelineRunLabelKey: pr.Name}.String(),
+	})
+	if err != nil {
+		return []string{fmt.Sprintf("list child PipelineRuns: %v", err)}
+	}
+
+	var errs []string
+	for i := range children.Items {
+		child := &children.Items[i]
+		owner := metav1.GetControllerOf(child)
+		if owner == nil || owner.Kind != pipelineRun || owner.UID != pr.UID || child.IsDone() || child.IsCancelled() {
+			continue
+		}
+		// Update with the listed resource version so a concurrent completion or
+		// replacement is rechecked on the next reconcile rather than overwritten.
+		child.Spec.Status = v1.PipelineRunSpecStatusCancelled
+		if _, err := runs.Update(ctx, child, metav1.UpdateOptions{}); err != nil && !errors.IsNotFound(err) {
+			errs = append(errs, fmt.Sprintf("cancel child PipelineRun %q: %v", child.Name, err))
+		}
+	}
+	return errs
 }
 
 // cancelPipelineTaskRuns patches `TaskRun` and `Run` with canceled status
@@ -155,7 +188,7 @@ func cancelPipelineTaskRuns(ctx context.Context, logger *zap.SugaredLogger, pr *
 func cancelPipelineTaskRunsForTaskNames(ctx context.Context, logger *zap.SugaredLogger, pr *v1.PipelineRun, clientSet clientset.Interface, taskNames sets.String) []string {
 	errs := []string{}
 
-	trNames, customRunNames, err := getChildObjectsFromPRStatusForTaskNames(ctx, pr.Status, taskNames)
+	trNames, customRunNames, err := getChildObjectsFromPRStatusForTaskNames(ctx, pr.Status, taskNames, pr.IsCancelled())
 	if err != nil {
 		errs = append(errs, err.Error())
 	}
@@ -182,7 +215,7 @@ func cancelPipelineTaskRunsForTaskNames(ctx context.Context, logger *zap.Sugared
 
 // getChildObjectsFromPRStatusForTaskNames returns taskruns and customruns in the PipelineRunStatus's ChildReferences,
 // based on the given set of PipelineTask names. If that set is empty, all are returned.
-func getChildObjectsFromPRStatusForTaskNames(ctx context.Context, prs v1.PipelineRunStatus, taskNames sets.String) ([]string, []string, error) {
+func getChildObjectsFromPRStatusForTaskNames(ctx context.Context, prs v1.PipelineRunStatus, taskNames sets.String, skipChildPipelineRuns bool) ([]string, []string, error) {
 	var trNames []string
 	var customRunNames []string
 	unknownChildKinds := make(map[string]string)
@@ -194,6 +227,10 @@ func getChildObjectsFromPRStatusForTaskNames(ctx context.Context, prs v1.Pipelin
 				trNames = append(trNames, cr.Name)
 			case customRun:
 				customRunNames = append(customRunNames, cr.Name)
+			case pipelineRun:
+				if !skipChildPipelineRuns {
+					unknownChildKinds[cr.Name] = cr.Kind
+				}
 			default:
 				unknownChildKinds[cr.Name] = cr.Kind
 			}
