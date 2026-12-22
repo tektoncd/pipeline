@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/spiffe/go-spiffe/v2/bundle/x509bundle"
+	"github.com/spiffe/go-spiffe/v2/mtls"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/spiffe/go-spiffe/v2/svid/x509svid"
 )
@@ -24,6 +25,8 @@ type X509Source struct {
 	closeMtx sync.RWMutex
 	closed   bool
 }
+
+var _ mtls.Source = (*X509Source)(nil)
 
 // NewX509Source creates a new X509Source. It blocks until the initial update
 // has been received from the Workload API. The source should be closed when
@@ -93,9 +96,14 @@ func (s *X509Source) GetX509BundleForTrustDomain(trustDomain spiffeid.TrustDomai
 }
 
 // WaitUntilUpdated waits until the source is updated or the context is done,
-// in which case ctx.Err() is returned.
+// in which case ctx.Err() is returned. If the source is closed, or is closed
+// while waiting, an error is returned.
 func (s *X509Source) WaitUntilUpdated(ctx context.Context) error {
-	return s.watcher.WaitUntilUpdated(ctx)
+	err := s.watcher.WaitUntilUpdated(ctx)
+	if errors.Is(err, errSourceClosed) {
+		return wrapX509sourceErr(err)
+	}
+	return err
 }
 
 // Updated returns a channel that is sent on whenever the source is updated.

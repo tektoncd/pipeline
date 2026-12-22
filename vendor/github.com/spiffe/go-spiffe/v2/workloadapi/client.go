@@ -167,7 +167,10 @@ func (c *Client) WatchX509Context(ctx context.Context, watcher X509ContextWatche
 	}
 }
 
-// FetchJWTSVID fetches a JWT-SVID.
+// FetchJWTSVID fetches a JWT-SVID. If params.Hint is set, the first JWT-SVID
+// with that hint is returned. The Workload API request has no hint field, so
+// the hint is matched on the client, over the JWT-SVIDs returned for the
+// audience (and Subject, if set).
 func (c *Client) FetchJWTSVID(ctx context.Context, params jwtsvid.Params) (*jwtsvid.SVID, error) {
 	ctx, cancel := context.WithCancel(withHeader(ctx))
 	defer cancel()
@@ -181,12 +184,28 @@ func (c *Client) FetchJWTSVID(ctx context.Context, params jwtsvid.Params) (*jwts
 		return nil, err
 	}
 
-	svids, err := parseJWTSVIDs(resp, audience, true)
-	if err != nil {
-		return nil, err
+	if params.Hint == "" {
+		svids, err := parseJWTSVIDs(resp, audience, true)
+		if err != nil {
+			return nil, err
+		}
+		return svids[0], nil
 	}
 
-	return svids[0], nil
+	// Only parse the JWT-SVID with the hint, so that a JWT-SVID we don't
+	// need can't fail the call.
+	for _, svid := range resp.Svids {
+		if svid.Hint != params.Hint {
+			continue
+		}
+		s, err := jwtsvid.ParseInsecure(svid.Svid, audience)
+		if err != nil {
+			return nil, err
+		}
+		s.Hint = svid.Hint
+		return s, nil
+	}
+	return nil, fmt.Errorf("no JWT-SVID found with hint %q", params.Hint)
 }
 
 // FetchJWTSVIDs fetches all JWT-SVIDs.
