@@ -1020,7 +1020,7 @@ func getWaitingMessage(pod *corev1.Pod) string {
 	}
 	// Try to surface underlying reason by inspecting pod's recent status if condition is not true
 	for i, podStatus := range pod.Status.Conditions {
-		if podStatus.Status != corev1.ConditionTrue {
+		if podStatus.Status != corev1.ConditionTrue && !isNeutralInitializationCondition(podStatus) {
 			return fmt.Sprintf("pod status %q:%q; message: %q",
 				pod.Status.Conditions[i].Type,
 				pod.Status.Conditions[i].Status,
