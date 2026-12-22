@@ -160,6 +160,14 @@ func (c *Reconciler) observePodEventState(tr *v1.TaskRun, pod *corev1.Pod) {
 }
 
 func (c *Reconciler) beginPodEventLookup(tr *v1.TaskRun, pod *corev1.Pod) bool {
+	condition := tr.Status.GetCondition(apis.ConditionSucceeded)
+	if condition != nil && podconvert.IsLastObservedPodWarning(condition.Message) {
+		if c.hasCurrentPodWarning(tr, pod) {
+			return false
+		}
+		// Don't carry a warning from an unverified Pod UID into the next status.
+		condition.Message = ""
+	}
 	if pod.UID == "" {
 		return false
 	}
@@ -1065,25 +1073,9 @@ func (c *Reconciler) reconcile(ctx context.Context, tr *v1.TaskRun, rtr *resourc
 		}
 	}
 
-	lookupPodEvents := false
-	lookupAttempted := false
-	if config.FromContextOrDefaults(ctx).FeatureFlags.EnableSurfacePodEvents && shouldLookupPodEvents(pod) {
-		condition := tr.Status.GetCondition(apis.ConditionSucceeded)
-		if condition != nil && podconvert.IsLastObservedPodWarning(condition.Message) && c.hasCurrentPodWarning(tr, pod) {
-			// The warning was produced for this Pod UID and remains the best
-			// available diagnosis until the Pod reports a useful one.
-		} else {
-			// A prefix alone does not prove that the warning belongs to this Pod.
-			// Prevent the Pod status renderer from carrying it forward while a
-			// current-UID lookup is pending, exhausted, or being re-established.
-			if condition != nil && podconvert.IsLastObservedPodWarning(condition.Message) {
-				condition.Message = ""
-			}
-			lookupPodEvents = c.beginPodEventLookup(tr, pod)
-			lookupAttempted = lookupPodEvents
-		}
-	}
-	if !lookupPodEvents {
+	lookupAttempted := config.FromContextOrDefaults(ctx).FeatureFlags.EnableSurfacePodEvents &&
+		shouldLookupPodEvents(pod) && c.beginPodEventLookup(tr, pod)
+	if !lookupAttempted {
 		ctx = podconvert.WithPodEventLookup(ctx, false)
 	}
 
