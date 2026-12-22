@@ -204,6 +204,13 @@ func (pt PipelineTask) Validate(ctx context.Context) (errs *apis.FieldError) {
 
 	errs = errs.Also(pt.ValidateOnError(ctx))
 
+	if pt.Retries < 0 {
+		errs = errs.Also(apis.ErrInvalidValue(fmt.Sprintf("%d should be >= 0", pt.Retries), "retries"))
+	}
+	if pt.Timeout != nil && pt.Timeout.Duration < 0 {
+		errs = errs.Also(apis.ErrInvalidValue(pt.Timeout.Duration.String()+" should be >= 0", "timeout"))
+	}
+
 	// Pipeline task having taskRef/taskSpec with APIVersion is classified as custom task
 	switch {
 	case pt.TaskRef != nil && !taskKinds[pt.TaskRef.Kind]:

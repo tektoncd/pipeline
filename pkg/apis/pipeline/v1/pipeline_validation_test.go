@@ -19,6 +19,7 @@ package v1
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -737,6 +738,32 @@ func TestPipeline_Validate_Failure(t *testing.T) {
 			Message: `PipelineTask OnError cannot be set to "continue" when Retries is greater than 0`,
 			Paths:   []string{""},
 		},
+	}, {
+		name: "negative retries in pipeline task",
+		p: &Pipeline{
+			ObjectMeta: metav1.ObjectMeta{Name: "pipeline"},
+			Spec: PipelineSpec{
+				Tasks: []PipelineTask{{
+					Name:    "foo",
+					TaskRef: &TaskRef{Name: "foo-task"},
+					Retries: -1,
+				}},
+			},
+		},
+		expectedError: *apis.ErrInvalidValue("-1 should be >= 0", "retries").ViaField("spec.tasks[0]"),
+	}, {
+		name: "negative timeout in pipeline task",
+		p: &Pipeline{
+			ObjectMeta: metav1.ObjectMeta{Name: "pipeline"},
+			Spec: PipelineSpec{
+				Tasks: []PipelineTask{{
+					Name:    "foo",
+					TaskRef: &TaskRef{Name: "foo-task"},
+					Timeout: &metav1.Duration{Duration: -time.Minute},
+				}},
+			},
+		},
+		expectedError: *apis.ErrInvalidValue("-1m0s should be >= 0", "timeout").ViaField("spec.tasks[0]"),
 	}, {
 		name: "invalid variable reference in pipeline task param",
 		p: &Pipeline{
