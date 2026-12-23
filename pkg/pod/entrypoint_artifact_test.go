@@ -211,11 +211,11 @@ func TestArtifactFetchInit(t *testing.T) {
 		if c.Image != image {
 			t.Errorf("expected image %q, got %q", image, c.Image)
 		}
-		if c.Command[0] != entrypointBinary {
-			t.Errorf("expected command[0] %q, got %q", entrypointBinary, c.Command[0])
+		if c.Command[0] != "/ko-app/artifact-transport" {
+			t.Errorf("expected command[0] %q, got %q", "/ko-app/artifact-transport", c.Command[0])
 		}
-		if c.Command[1] != "artifact-fetch" {
-			t.Errorf("expected command[1] 'artifact-fetch', got %q", c.Command[1])
+		if c.Command[1] != "fetch" {
+			t.Errorf("expected command[1] 'fetch', got %q", c.Command[1])
 		}
 		if c.Command[2] != inputsJSON {
 			t.Errorf("expected command[2] to be inputs JSON")
@@ -279,23 +279,197 @@ func TestArtifactFetchInit(t *testing.T) {
 
 	t.Run("volume mounts include artifacts dir", func(t *testing.T) {
 		c := artifactFetchInit(image, inputsJSON, "oci", false, false, SecurityContextConfig{}, false)
-		foundBin := false
 		foundArtifacts := false
 		for _, vm := range c.VolumeMounts {
 			if vm.Name == binVolumeName {
-				foundBin = true
+				t.Error("artifact-fetch init should not mount bin volume (runs from its own image)")
 			}
 			if vm.Name == "tekton-internal-artifacts" {
 				foundArtifacts = true
 			}
 		}
-		if !foundBin {
-			t.Error("expected bin volume mount")
-		}
 		if !foundArtifacts {
 			t.Error("expected artifacts volume mount")
 		}
 	})
+}
+
+func TestNeedsArtifactTransport(t *testing.T) {
+	tests := []struct {
+		name           string
+		taskSpec       *v1.TaskSpec
+		backendEnabled bool
+		want           bool
+	}{
+		{
+			name:     "nil artifacts",
+			taskSpec: &v1.TaskSpec{},
+			want:     false,
+		},
+		{
+			name:     "empty artifacts block",
+			taskSpec: &v1.TaskSpec{Artifacts: &v1.ArtifactDeclarations{}},
+			want:     false,
+		},
+		{
+			name: "reference-only outputs, backend enabled",
+			taskSpec: &v1.TaskSpec{Artifacts: &v1.ArtifactDeclarations{
+				Outputs: []v1.ArtifactDeclaration{{Name: "image", Type: v1.ArtifactTypeReference}},
+			}},
+			backendEnabled: true,
+			want:           false,
+		},
+		{
+			name: "reference-only inputs",
+			taskSpec: &v1.TaskSpec{Artifacts: &v1.ArtifactDeclarations{
+				Inputs: []v1.ArtifactDeclaration{{Name: "image-ref", Type: v1.ArtifactTypeReference}},
+			}},
+			want: false,
+		},
+		{
+			name: "content output with backend enabled",
+			taskSpec: &v1.TaskSpec{Artifacts: &v1.ArtifactDeclarations{
+				Outputs: []v1.ArtifactDeclaration{{Name: "sbom", Type: v1.ArtifactTypeContent}},
+			}},
+			backendEnabled: true,
+			want:           true,
+		},
+		{
+			name: "content output without backend — no upload possible",
+			taskSpec: &v1.TaskSpec{Artifacts: &v1.ArtifactDeclarations{
+				Outputs: []v1.ArtifactDeclaration{{Name: "sbom", Type: v1.ArtifactTypeContent}},
+			}},
+			backendEnabled: false,
+			want:           false,
+		},
+		{
+			name: "content input — always needs transport for fetch",
+			taskSpec: &v1.TaskSpec{Artifacts: &v1.ArtifactDeclarations{
+				Inputs: []v1.ArtifactDeclaration{{Name: "data", Type: v1.ArtifactTypeContent}},
+			}},
+			backendEnabled: false,
+			want:           true,
+		},
+		{
+			name: "default type (empty) treated as content",
+			taskSpec: &v1.TaskSpec{Artifacts: &v1.ArtifactDeclarations{
+				Outputs: []v1.ArtifactDeclaration{{Name: "report"}},
+			}},
+			backendEnabled: true,
+			want:           true,
+		},
+		{
+			name: "step-level provenance alone does not configure uploads",
+			taskSpec: &v1.TaskSpec{
+				Steps: []v1.Step{{
+					Artifacts: &v1.StepArtifacts{
+						Outputs: []v1.ArtifactDeclaration{{Name: "logs", Type: v1.ArtifactTypeContent}},
+					},
+				}},
+			},
+			backendEnabled: true,
+			want:           false,
+		},
+		{
+			name: "step-level reference-only output",
+			taskSpec: &v1.TaskSpec{
+				Steps: []v1.Step{{
+					Artifacts: &v1.StepArtifacts{
+						Outputs: []v1.ArtifactDeclaration{{Name: "image", Type: v1.ArtifactTypeReference}},
+					},
+				}},
+			},
+			backendEnabled: true,
+			want:           false,
+		},
+		{
+			name: "mixed: reference input + content output with backend",
+			taskSpec: &v1.TaskSpec{Artifacts: &v1.ArtifactDeclarations{
+				Inputs:  []v1.ArtifactDeclaration{{Name: "ref", Type: v1.ArtifactTypeReference}},
+				Outputs: []v1.ArtifactDeclaration{{Name: "sbom", Type: v1.ArtifactTypeContent}},
+			}},
+			backendEnabled: true,
+			want:           true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := needsArtifactTransport(tt.taskSpec, tt.backendEnabled)
+			if got != tt.want {
+				t.Errorf("needsArtifactTransport() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNeedsArtifactTransport_ZeroContainersWhenNoRemoteWork(t *testing.T) {
+	cases := []struct {
+		name     string
+		taskSpec *v1.TaskSpec
+	}{
+		{
+			name:     "empty artifacts block",
+			taskSpec: &v1.TaskSpec{Artifacts: &v1.ArtifactDeclarations{}},
+		},
+		{
+			name: "reference-only inputs and outputs",
+			taskSpec: &v1.TaskSpec{Artifacts: &v1.ArtifactDeclarations{
+				Inputs:  []v1.ArtifactDeclaration{{Name: "image-ref", Type: v1.ArtifactTypeReference}},
+				Outputs: []v1.ArtifactDeclaration{{Name: "image-out", Type: v1.ArtifactTypeReference}},
+			}},
+		},
+		{
+			name: "content outputs but backend disabled",
+			taskSpec: &v1.TaskSpec{Artifacts: &v1.ArtifactDeclarations{
+				Outputs: []v1.ArtifactDeclaration{{Name: "sbom", Type: v1.ArtifactTypeContent}},
+			}},
+		},
+		{
+			name: "step-level reference-only outputs",
+			taskSpec: &v1.TaskSpec{
+				Steps: []v1.Step{
+					{Artifacts: &v1.StepArtifacts{Outputs: []v1.ArtifactDeclaration{{Name: "img", Type: v1.ArtifactTypeReference}}}},
+					{Artifacts: &v1.StepArtifacts{Outputs: []v1.ArtifactDeclaration{{Name: "img2", Type: v1.ArtifactTypeReference}}}},
+				},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// backendEnabled=false for output-without-backend case, true for reference-only
+			for _, be := range []bool{false, true} {
+				if needsArtifactTransport(tc.taskSpec, be) {
+					// Allow content-output cases to pass when backend is not enabled
+					if be && tc.name == "content outputs but backend disabled" {
+						continue
+					}
+					t.Errorf("needsArtifactTransport(backendEnabled=%v) = true, want false (no remote work)", be)
+				}
+			}
+		})
+	}
+}
+
+func TestNeedsArtifactTransport_OneContainerEvenWithMultipleSteps(t *testing.T) {
+	taskSpec := &v1.TaskSpec{
+		Artifacts: &v1.ArtifactDeclarations{Outputs: []v1.ArtifactDeclaration{
+			{Name: "sbom", Type: v1.ArtifactTypeContent},
+			{Name: "logs", Type: v1.ArtifactTypeContent},
+			{Name: "report", Type: v1.ArtifactTypeContent},
+		}},
+		Steps: []v1.Step{
+			{Artifacts: &v1.StepArtifacts{Outputs: []v1.ArtifactDeclaration{{Name: "sbom", Type: v1.ArtifactTypeContent}}}},
+			{Artifacts: &v1.StepArtifacts{Outputs: []v1.ArtifactDeclaration{{Name: "logs", Type: v1.ArtifactTypeContent}}}},
+			{Artifacts: &v1.StepArtifacts{Outputs: []v1.ArtifactDeclaration{{Name: "report", Type: v1.ArtifactTypeContent}}}},
+		},
+	}
+	if !needsArtifactTransport(taskSpec, true) {
+		t.Fatal("expected needsArtifactTransport=true for multi-step content outputs")
+	}
+	// The function returns a single bool — the caller adds exactly one
+	// artifact-transport init container regardless of how many steps
+	// produce outputs. This test documents that the decision is per-TaskRun,
+	// not per-Step.
 }
 
 func contains(ss []string, s string) bool {

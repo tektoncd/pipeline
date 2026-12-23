@@ -30,7 +30,6 @@ import (
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/registry"
-	"github.com/google/go-containerregistry/pkg/v1/remote"
 	pipelinev1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1/types"
 	"github.com/tektoncd/pipeline/pkg/artifactstorage"
 	ocibackend "github.com/tektoncd/pipeline/pkg/artifactstorage/oci"
@@ -94,7 +93,6 @@ func TestEntrypointer_ArtifactOutputsFitRegardlessOfOrder(t *testing.T) {
 	defer srv.Close()
 	provider := ocibackend.NewOCIProvider("",
 		ocibackend.WithInsecure(true),
-		ocibackend.WithRemoteOptions(remote.WithTransport(srv.Client().Transport)),
 	)
 	for _, reverse := range []bool{false, true} {
 		name := "inline first"
@@ -276,7 +274,6 @@ func TestEntrypointer_ArtifactProvenanceOverflowFallsBackToBackend(t *testing.T)
 	registryHost := strings.TrimPrefix(srv.URL, "http://")
 	provider := ocibackend.NewOCIProvider("",
 		ocibackend.WithInsecure(true),
-		ocibackend.WithRemoteOptions(remote.WithTransport(srv.Client().Transport)),
 	)
 
 	for _, tc := range []struct {
@@ -451,7 +448,6 @@ func TestEntrypointer_ArtifactOutputUpload(t *testing.T) {
 
 	provider := ocibackend.NewOCIProvider("",
 		ocibackend.WithInsecure(true),
-		ocibackend.WithRemoteOptions(remote.WithTransport(srv.Client().Transport)),
 	)
 
 	tmpDir := t.TempDir()

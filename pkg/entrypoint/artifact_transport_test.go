@@ -25,6 +25,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -33,14 +34,58 @@ import (
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/registry"
-	"github.com/google/go-containerregistry/pkg/v1/remote"
+	pipelinev1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1/types"
+	"github.com/tektoncd/pipeline/pkg/artifactstorage"
 	ocibackend "github.com/tektoncd/pipeline/pkg/artifactstorage/oci"
 )
+
+type failingArtifactReader struct {
+	readErr  error
+	closeErr error
+}
+
+func (r *failingArtifactReader) Read([]byte) (int, error) {
+	if r.readErr != nil {
+		return 0, r.readErr
+	}
+	return 0, io.EOF
+}
+
+func (r *failingArtifactReader) Close() error { return r.closeErr }
+
+type readerArtifactProvider struct {
+	artifactstorage.Provider
+	reader io.ReadCloser
+}
+
+func (p *readerArtifactProvider) Fetch(context.Context, *pipelinev1.ArtifactStorageRef) (io.ReadCloser, error) {
+	return p.reader, nil
+}
+
+func TestDownloadArtifactReadAndCloseErrors(t *testing.T) {
+	readErr := errors.New("read failed")
+	closeErr := errors.New("helper stderr")
+	for _, tc := range []struct {
+		name              string
+		readErr, closeErr error
+	}{
+		{name: "read failure", readErr: readErr},
+		{name: "close failure", closeErr: closeErr},
+		{name: "both failures", readErr: readErr, closeErr: closeErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &readerArtifactProvider{reader: &failingArtifactReader{readErr: tc.readErr, closeErr: tc.closeErr}}
+			err := DownloadArtifact(context.Background(), ArtifactInput{Name: "data", URI: "registry.example/data", Path: t.TempDir()}, provider)
+			if err == nil || tc.readErr != nil && !errors.Is(err, tc.readErr) || tc.closeErr != nil && !errors.Is(err, tc.closeErr) {
+				t.Fatalf("DownloadArtifact error = %v, want read %v and close %v", err, tc.readErr, tc.closeErr)
+			}
+		})
+	}
+}
 
 func testOCIProvider(srv *httptest.Server) *ocibackend.OCIProvider {
 	return ocibackend.NewOCIProvider("",
 		ocibackend.WithInsecure(true),
-		ocibackend.WithRemoteOptions(remote.WithTransport(srv.Client().Transport)),
 	)
 }
 

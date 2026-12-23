@@ -3115,6 +3115,23 @@ func TestDirFingerprint_SymlinkExternal(t *testing.T) {
 	}
 }
 
+func TestDirFingerprint_ReturnsFirstWalkError(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a-first", "z-second"} {
+		if err := os.Symlink("missing-target", filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fingerprint, err := dirFingerprint(dir)
+	if err == nil || !strings.Contains(err.Error(), `symlink "a-first"`) {
+		t.Fatalf("dirFingerprint() error = %v, want first symlink error", err)
+	}
+	if fingerprint != "" {
+		t.Errorf("dirFingerprint() = %q, want empty fingerprint on error", fingerprint)
+	}
+}
+
 func TestDirFingerprint_SymlinkToDirectory(t *testing.T) {
 	dir := t.TempDir()
 

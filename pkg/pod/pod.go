@@ -32,6 +32,7 @@ import (
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline/pod"
 	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
+	entrypointpaths "github.com/tektoncd/pipeline/pkg/entrypoint/pipeline"
 	"github.com/tektoncd/pipeline/pkg/internal/computeresources/tasklevel"
 	"github.com/tektoncd/pipeline/pkg/names"
 	tknreconciler "github.com/tektoncd/pipeline/pkg/reconciler"
@@ -92,10 +93,12 @@ const (
 	ContainerNamePlaceScripts          = "place-scripts"
 	ContainerNameWorkingDirInitializer = "working-dir-initializer"
 	ContainerNameArtifactFetch         = "artifact-fetch"
+	ContainerNameArtifactTransportCopy = "artifact-transport"
 
-	artifactCredsSecretPrefix = "tekton-artifact-creds-" //nolint:gosec // not a credential, just a name prefix
-	artifactCredsVolumeName   = "tekton-artifact-creds"  //nolint:gosec // not a credential, just a volume name
-	artifactCredsKey          = "config.json"            //nolint:gosec // not a credential, just a key name
+	artifactCredsSecretPrefix    = "tekton-artifact-creds-" //nolint:gosec // not a credential, just a name prefix
+	artifactCredsVolumeName      = "tekton-artifact-creds"  //nolint:gosec // not a credential, just a volume name
+	artifactCredsKey             = "config.json"            //nolint:gosec // not a credential, just a key name
+	artifactTransportImageBinary = "/ko-app/artifact-transport"
 )
 
 // These are effectively const, but Go doesn't have such an annotation.
@@ -154,6 +157,7 @@ func IsInternalContainer(name string) bool {
 		name == ContainerNamePlaceScripts ||
 		name == ContainerNameWorkingDirInitializer ||
 		name == ContainerNameArtifactFetch ||
+		name == ContainerNameArtifactTransportCopy ||
 		name == pipeline.ReservedResultsSidecarContainerName
 }
 
@@ -253,7 +257,13 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 		artifactCredsSecretKey     string
 		artifactCredsNeedCreate    *corev1.Secret
 		artifactDockerConfigFlag   string
+		inlineInputsJSON           string
+		artifactCopyNeeded         bool
 	)
+	if featureFlags.EnableArtifacts {
+		cfg := config.FromContextOrDefaults(ctx).ArtifactStorage
+		artifactCopyNeeded = needsArtifactTransport(&taskSpec, cfg != nil && cfg.Enabled)
+	}
 	if featureFlags.EnableArtifacts && taskSpec.Artifacts != nil {
 		artifactStorageCfg := config.FromContextOrDefaults(ctx).ArtifactStorage
 		backend, ociRepository, insecure := "", "", false
@@ -323,13 +333,23 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 
 		hasDockerConfig := artifactCredsSecretName != ""
 
-		// If the pipeline reconciler resolved artifact input URIs, use an init
-		// container to fetch them once before any Step runs (TEP-0192).
-		// Steps themselves no longer download — they detect the marker file.
-		// Strip -artifact_inputs from the step args since the init container
-		// handles all input fetching.
+		// Resolved inputs are materialized once before steps run.
 		if inputsJSON, ok := taskRun.Annotations["tekton.dev/artifact-inputs"]; ok && inputsJSON != "" {
-			artifactFetchInitContainer = artifactFetchInit(b.Images.EntrypointImage, inputsJSON, backend, insecure, hasDockerConfig, securityContextConfig, windows)
+			remote, inline, err := classifyResolvedArtifactInputs(inputsJSON)
+			if err != nil {
+				return nil, err
+			}
+			artifactCopyNeeded = needsArtifactUpload(&taskSpec, artifactStorageCfg != nil && artifactStorageCfg.Enabled)
+			if remote {
+				artifactFetchInitContainer = artifactFetchInit(b.Images.ArtifactTransportImage, inputsJSON, backend, insecure, hasDockerConfig, securityContextConfig, windows)
+				if artifactCopyNeeded {
+					artifactFetchInitContainer.Command = append(artifactFetchInitContainer.Command, "--copy-to="+artifactTransportBinary)
+					artifactFetchInitContainer.VolumeMounts = append(artifactFetchInitContainer.VolumeMounts, binMount)
+					artifactCopyNeeded = false
+				}
+			} else if inline {
+				inlineInputsJSON = inputsJSON
+			}
 			artifactArgs = stripArtifactInputArgs(artifactArgs)
 		}
 
@@ -353,6 +373,12 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 
 	initContainers = []corev1.Container{
 		entrypointInitContainer(b.Images.EntrypointImage, steps, securityContextConfig, windows),
+	}
+	if inlineInputsJSON != "" {
+		initContainers[0].Env = append(initContainers[0].Env, corev1.EnvVar{Name: entrypointpaths.InlineArtifactInputsEnv, Value: inlineInputsJSON})
+		initContainers[0].VolumeMounts = append(initContainers[0].VolumeMounts, corev1.VolumeMount{
+			Name: "tekton-internal-artifacts", MountPath: pipeline.ArtifactsDir,
+		})
 	}
 
 	// Convert any steps with Script to command+args.
@@ -395,6 +421,10 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 				},
 			},
 		})
+	}
+
+	if artifactCopyNeeded {
+		initContainers = append(initContainers, artifactTransportCopyInit(b.Images.ArtifactTransportImage, securityContextConfig, windows))
 	}
 
 	// Inject the artifact-fetch init container to download all content input
@@ -805,11 +835,30 @@ func entrypointInitContainer(image string, steps []v1.Step, securityContext Secu
 	return prepareInitContainer
 }
 
+// artifactTransportCopyInit builds an init container that copies the
+// artifact-transport binary from its image into /tekton/bin so that
+// step containers can exec it for artifact uploads.
+func artifactTransportCopyInit(image string, securityContext SecurityContextConfig, windows bool) corev1.Container {
+	c := corev1.Container{
+		Name:       ContainerNameArtifactTransportCopy,
+		Image:      image,
+		WorkingDir: "/",
+		Command:    []string{artifactTransportImageBinary, "cp", artifactTransportImageBinary, artifactTransportBinary},
+		VolumeMounts: []corev1.VolumeMount{
+			binMount,
+		},
+	}
+	if securityContext.SetSecurityContext {
+		c.SecurityContext = securityContext.GetSecurityContext(windows)
+	}
+	return c
+}
+
 // artifactFetchInit builds an init container that downloads all content input
-// artifacts into /tekton/artifacts before any Step runs. It uses the same
-// entrypoint image with the "artifact-fetch" subcommand.
+// artifacts into /tekton/artifacts before any Step runs. It uses the
+// artifact-transport image directly.
 func artifactFetchInit(image, inputsJSON, backend string, insecure, hasDockerConfig bool, securityContext SecurityContextConfig, windows bool) *corev1.Container {
-	command := []string{entrypointBinary, "artifact-fetch", inputsJSON}
+	command := []string{artifactTransportImageBinary, "fetch", inputsJSON}
 	if insecure {
 		command = append(command, "--insecure")
 	}
@@ -821,7 +870,6 @@ func artifactFetchInit(image, inputsJSON, backend string, insecure, hasDockerCon
 	}
 
 	mounts := []corev1.VolumeMount{
-		binROMount,
 		{
 			Name:      "tekton-internal-artifacts",
 			MountPath: pipeline.ArtifactsDir,

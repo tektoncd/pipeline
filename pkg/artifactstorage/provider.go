@@ -30,8 +30,6 @@ type Provider interface {
 	Name() string
 	Store(ctx context.Context, opts StoreOptions, content io.Reader) (*v1.ArtifactStorageRef, error)
 	Fetch(ctx context.Context, ref *v1.ArtifactStorageRef) (io.ReadCloser, error)
-	Delete(ctx context.Context, ref *v1.ArtifactStorageRef) error
-	Exists(ctx context.Context, ref *v1.ArtifactStorageRef) (bool, error)
 }
 
 // ContentAddressedProvider is optional. Providers whose transport is

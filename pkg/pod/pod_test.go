@@ -52,8 +52,9 @@ import (
 
 var (
 	images = pipeline.Images{
-		EntrypointImage: "entrypoint-image",
-		ShellImage:      "busybox",
+		EntrypointImage:        "entrypoint-image",
+		ShellImage:             "busybox",
+		ArtifactTransportImage: "artifact-transport-image",
 	}
 
 	ignoreReleaseAnnotation = func(k string, v string) bool {
@@ -3952,6 +3953,7 @@ func TestCreateResultsSidecarWithWaitForever(t *testing.T) {
 				EntrypointImage:        "entrypoint-image",
 				ShellImage:             "busybox",
 				SidecarLogResultsImage: "sidecar-log-results-image",
+				ArtifactTransportImage: "artifact-transport-image",
 			}
 
 			kubeclient := fakek8s.NewSimpleClientset(

@@ -546,7 +546,6 @@ github.com/google/go-containerregistry/pkg/v1/random
 github.com/google/go-containerregistry/pkg/v1/remote
 github.com/google/go-containerregistry/pkg/v1/remote/internal/authchallenge
 github.com/google/go-containerregistry/pkg/v1/remote/transport
-github.com/google/go-containerregistry/pkg/v1/static
 github.com/google/go-containerregistry/pkg/v1/stream
 github.com/google/go-containerregistry/pkg/v1/tarball
 github.com/google/go-containerregistry/pkg/v1/types
@@ -732,6 +731,33 @@ github.com/opencontainers/go-digest
 ## explicit; go 1.18
 github.com/opencontainers/image-spec/specs-go
 github.com/opencontainers/image-spec/specs-go/v1
+# github.com/oras-project/oras-go/v3 v3.1.0
+## explicit; go 1.26.0
+github.com/oras-project/oras-go/v3/content
+github.com/oras-project/oras-go/v3/errdef
+github.com/oras-project/oras-go/v3/internal/authtype
+github.com/oras-project/oras-go/v3/internal/cas
+github.com/oras-project/oras-go/v3/internal/descriptor
+github.com/oras-project/oras-go/v3/internal/docker
+github.com/oras-project/oras-go/v3/internal/httputil
+github.com/oras-project/oras-go/v3/internal/ioutil
+github.com/oras-project/oras-go/v3/internal/spec
+github.com/oras-project/oras-go/v3/internal/syncutil
+github.com/oras-project/oras-go/v3/registry
+github.com/oras-project/oras-go/v3/registry/remote
+github.com/oras-project/oras-go/v3/registry/remote/auth
+github.com/oras-project/oras-go/v3/registry/remote/credentials
+github.com/oras-project/oras-go/v3/registry/remote/credentials/internal/executer
+github.com/oras-project/oras-go/v3/registry/remote/credentials/trace
+github.com/oras-project/oras-go/v3/registry/remote/errcode
+github.com/oras-project/oras-go/v3/registry/remote/internal/configfile
+github.com/oras-project/oras-go/v3/registry/remote/internal/configpaths
+github.com/oras-project/oras-go/v3/registry/remote/internal/errutil
+github.com/oras-project/oras-go/v3/registry/remote/internal/ioutil
+github.com/oras-project/oras-go/v3/registry/remote/internal/urlutil
+github.com/oras-project/oras-go/v3/registry/remote/policy
+github.com/oras-project/oras-go/v3/registry/remote/properties
+github.com/oras-project/oras-go/v3/registry/remote/retry
 # github.com/pandatix/go-abnf v0.5.5
 ## explicit; go 1.26.0
 github.com/pandatix/go-abnf

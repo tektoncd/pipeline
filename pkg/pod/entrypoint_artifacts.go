@@ -18,6 +18,7 @@ package pod
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -193,6 +194,63 @@ func stepReferencesArtifactOutputs(step v1.Step, taskSpec *v1.TaskSpec) bool {
 		}
 	}
 	return false
+}
+
+// needsArtifactTransport conservatively handles unresolved content inputs.
+func needsArtifactTransport(taskSpec *v1.TaskSpec, backendEnabled bool) bool {
+	if taskSpec == nil || taskSpec.Artifacts == nil {
+		return false
+	}
+	if needsArtifactUpload(taskSpec, backendEnabled) {
+		return true
+	}
+	for _, input := range taskSpec.Artifacts.Inputs {
+		if input.Type == "" || input.Type == v1.ArtifactTypeContent {
+			return true
+		}
+	}
+	return false
+}
+
+// needsArtifactUpload reports whether task-level outputs can be uploaded.
+func needsArtifactUpload(taskSpec *v1.TaskSpec, backendEnabled bool) bool {
+	if !backendEnabled || taskSpec == nil || taskSpec.Artifacts == nil {
+		return false
+	}
+	for _, output := range taskSpec.Artifacts.Outputs {
+		if output.Type == "" || output.Type == v1.ArtifactTypeContent {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyResolvedArtifactInputs(inputsJSON string) (remote, inline bool, err error) {
+	var inputs []struct {
+		Name      string            `json:"name"`
+		URI       string            `json:"uri"`
+		Path      string            `json:"path"`
+		Inline    string            `json:"inline"`
+		Digest    map[string]string `json:"digest"`
+		Reference bool              `json:"reference"`
+	}
+	if err := json.Unmarshal([]byte(inputsJSON), &inputs); err != nil {
+		return false, false, fmt.Errorf("parsing resolved artifact inputs: %w", err)
+	}
+	if inputs == nil {
+		return false, false, errors.New("parsing resolved artifact inputs: expected an array")
+	}
+	for _, input := range inputs {
+		if input.Reference {
+			continue
+		}
+		if input.Inline != "" {
+			inline = true
+		} else {
+			remote = true
+		}
+	}
+	return remote, inline, nil
 }
 
 // stripArtifactInputArgs removes -artifact_inputs and its value from args.

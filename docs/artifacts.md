@@ -18,6 +18,10 @@ weight: 201
 - [Artifact Registry Credentials](#artifact-registry-credentials)
   - [Method 1: Dedicated Secret (recommended)](#method-1-dedicated-secret-recommended)
   - [Method 2: ServiceAccount ImagePullSecrets (fallback)](#method-2-serviceaccount-imagepullsecrets-fallback)
+- [Artifact Transport Architecture](#artifact-transport-architecture)
+  - [How It Works](#how-it-works)
+  - [Init Container Injection](#init-container-injection)
+  - [Per-TaskRun, Not Per-Step](#per-taskrun-not-per-step)
 - [Artifact Provenance Data](#artifact-provenance-data)
   - [Passing Artifacts between Steps](#passing-artifacts-between-steps)
   - [Passing Artifacts between Tasks](#passing-artifacts-between-tasks)
@@ -191,11 +195,118 @@ data:
 
 The secret name `tekton-artifact-registry-credentials` is hardcoded and cannot be changed. Only a cluster administrator with access to the Tekton installation namespace can create or modify this secret.
 
-When this secret exists, its credentials are mounted into task pods at `/tekton/artifacts/.docker/config.json` and used by the entrypoint to authenticate with the artifact registry. The entrypoint loads these credentials as a dedicated keychain and combines them with the default keychain using a multi-keychain approach, so artifact credentials do not interfere with user-provided credentials for other registries.
+When this secret exists, its credentials are mounted into task pods at `/tekton/artifacts/.docker/config.json` and used by artifact transport to authenticate with the artifact registry. If the mounted config has no credentials for a registry, artifact transport falls back to the default credentials available in its container: `$DOCKER_CONFIG/config.json`, or `$HOME/.docker/config.json` when `DOCKER_CONFIG` is unset. If that Docker config is absent, it checks `REGISTRY_AUTH_FILE`, then `XDG_RUNTIME_DIR/containers/auth.json`, then `XDG_CONFIG_HOME/containers/auth.json` (or `$HOME/.config/containers/auth.json`).
+
+Configured Docker credential helpers must be available in the container that performs the operation. Uploads run in the producing step container; input downloads run in the separate artifact-fetch init container, which may have different environment variables and credentials. A malformed or unreadable config needed for authentication causes the operation to fail rather than silently using anonymous access.
+
+For resolved inputs, the `prepare` init container extracts inline content locally. Registry-backed inputs use an `artifact-fetch` init container; if a content output may also need uploading, it copies the transport binary for steps. Otherwise, a possible upload uses an `artifact-transport` copy init container. Reference-only inputs and inline-only inputs do not require a transport-image container. If inputs are unresolved, Tekton retains the existing conservative transport selection.
 
 ### Method 2: ServiceAccount ImagePullSecrets (fallback)
 
 If the `tekton-artifact-registry-credentials` secret does not exist, the controller falls back to resolving credentials from the ServiceAccount's `imagePullSecrets` associated with the PipelineRun or TaskRun. This method requires no additional configuration beyond the standard Kubernetes ServiceAccount setup.
+
+## Artifact Transport Architecture
+
+Artifact operations (pushing to and pulling from OCI registries) are handled by a
+separate `artifact-transport` binary rather than the main `entrypoint` binary.
+This keeps the entrypoint lightweight by isolating OCI registry libraries
+(`oras-go/v2`, TLS, HTTP) in a dedicated binary that is only injected into pods
+that need it.
+
+### How It Works
+
+The `artifact-transport` binary supports several subcommands:
+
+| Subcommand | Purpose |
+|------------|---------|
+| `cp` | Copy the binary to a target path |
+| `fetch` | Download an artifact from an OCI registry |
+| `store` | Upload an artifact to an OCI registry |
+| `fetch-one` | Fetch a single artifact by reference |
+
+Steps that produce or consume content artifacts invoke `artifact-transport`
+through the entrypoint, which `exec`s the binary at `/tekton/bin/artifact-transport`.
+
+### Init Container Injection
+
+Tekton conditionally injects init containers based on whether a TaskRun requires
+remote artifact operations. Init containers are **not** added when:
+
+- The Task has no artifact declarations
+- Artifact declarations are empty (no inputs or outputs)
+- Inputs are reference-only (provenance metadata, no content to fetch)
+- Inputs are inline-only (content is embedded in the resolved specification)
+
+When remote operations are needed, Tekton adds init containers
+depending on whether inputs need fetching:
+
+#### Producer TaskRun (outputs only)
+
+A TaskRun that only produces artifacts (no content inputs) gets a single init
+container that copies the `artifact-transport` binary:
+
+```
+Init Containers:
+  1. prepare              — standard Tekton init
+  2. place-scripts        — standard Tekton init (if scripts are used)
+  3. artifact-transport   — copies /ko-app/artifact-transport → /tekton/bin/artifact-transport
+
+Step Containers:
+  1. step-produce         — runs user script, then entrypoint exec's
+                            /tekton/bin/artifact-transport store to upload outputs
+```
+
+The `artifact-transport` init container runs the `artifact-transport` image
+and executes `cp --copy-to /tekton/bin/artifact-transport` to place the binary
+where step containers can find it.
+
+#### Consumer TaskRun (inputs and outputs)
+
+A TaskRun that consumes content artifacts from a registry uses an `artifact-fetch`
+init container. When the task also has content outputs, the fetch init piggybacks
+the binary copy to avoid a separate init container:
+
+```
+Init Containers:
+  1. prepare              — standard Tekton init
+  2. place-scripts        — standard Tekton init (if scripts are used)
+  3. artifact-fetch       — fetches input artifacts from registry AND copies
+                            the binary via --copy-to /tekton/bin/artifact-transport
+
+Step Containers:
+  1. step-consume         — reads fetched inputs, runs user script, then
+                            entrypoint exec's /tekton/bin/artifact-transport store
+                            to upload outputs
+```
+
+The `artifact-fetch` init container runs `artifact-transport` with `--copy-to` to
+both download content inputs and copy itself for step use in a single container.
+This piggyback optimization avoids adding a separate `artifact-transport`
+init container when both fetch and copy are needed.
+
+#### Consumer TaskRun (inputs only, no content outputs)
+
+When a TaskRun only consumes content inputs and has no content outputs that
+require uploading, only the `artifact-fetch` init is needed without the
+`--copy-to` flag:
+
+```
+Init Containers:
+  1. prepare              — standard Tekton init
+  2. place-scripts        — standard Tekton init (if scripts are used)
+  3. artifact-fetch       — fetches input artifacts from registry
+
+Step Containers:
+  1. step-consume         — reads fetched inputs and runs user script
+```
+
+### Per-TaskRun, Not Per-Step
+
+Transport init containers are injected once per TaskRun, not per step. Even if
+multiple steps declare artifact inputs or outputs, only one `artifact-fetch`
+and/or one `artifact-transport` init container is added. Each step invokes
+the shared `/tekton/bin/artifact-transport` binary independently during its
+execution.
 
 ## Artifact Provenance Data
 Artifacts fall into two categories:

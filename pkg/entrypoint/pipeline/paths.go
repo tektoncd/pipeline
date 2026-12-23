@@ -36,6 +36,9 @@ const (
 
 	ArtifactsDir = "/tekton/artifacts"
 
+	// InlineArtifactInputsEnv carries resolved inputs to the prepare container.
+	InlineArtifactInputsEnv = "TEKTON_INTERNAL_INLINE_ARTIFACT_INPUTS"
+
 	// ArtifactsFetchedFile is the marker file written by the artifact-fetch
 	// init container after all content input artifacts have been downloaded.
 	ArtifactsFetchedFile = ArtifactsDir + "/.fetched"

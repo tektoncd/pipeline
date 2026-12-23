@@ -36,6 +36,10 @@ type Images struct {
 	ShellImageWin string
 	// WorkingDirInitImage is the container image containing our working dir init binary.
 	WorkingDirInitImage string
+	// ArtifactTransportImage is the container image for artifact storage
+	// operations (OCI push/pull). Kept separate from EntrypointImage to
+	// avoid pulling crypto/tls and net/http into the entrypoint binary.
+	ArtifactTransportImage string
 
 	// NOTE: Make sure to add any new images to Validate below!
 }
@@ -52,6 +56,7 @@ func (i Images) Validate() error {
 		{i.ShellImage, "shell-image"},
 		{i.ShellImageWin, "shell-image-win"},
 		{i.WorkingDirInitImage, "workingdirinit-image"},
+		{i.ArtifactTransportImage, "artifact-transport-image"},
 	} {
 		if f.v == "" {
 			unset = append(unset, f.name)

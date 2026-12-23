@@ -1122,11 +1122,9 @@ func dirFingerprint(dir string) (string, error) {
 	defer root.Close()
 
 	h := sha256.New()
-	var walkErr error
-	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+	err = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			walkErr = fmt.Errorf("walking %s: %w", path, err)
-			return nil
+			return fmt.Errorf("walking %s: %w", path, err)
 		}
 		if d.IsDir() {
 			return nil
@@ -1139,8 +1137,7 @@ func dirFingerprint(dir string) (string, error) {
 			// containment: returns an error if the target escapes.
 			targetInfo, statErr := root.Stat(rel)
 			if statErr != nil {
-				walkErr = fmt.Errorf("symlink %q: target is outside artifact directory or cannot be resolved: %w", rel, statErr)
-				return nil
+				return fmt.Errorf("symlink %q: target is outside artifact directory or cannot be resolved: %w", rel, statErr)
 			}
 
 			if targetInfo.IsDir() {
@@ -1161,15 +1158,13 @@ func dirFingerprint(dir string) (string, error) {
 		// if a FIFO was substituted), then fstat to verify regular.
 		f, openErr := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if openErr != nil {
-			walkErr = fmt.Errorf("opening %s: %w", path, openErr)
-			return nil
+			return fmt.Errorf("opening %s: %w", path, openErr)
 		}
 		defer f.Close()
 
 		fi, fstatErr := f.Stat()
 		if fstatErr != nil {
-			walkErr = fmt.Errorf("stat %s: %w", path, fstatErr)
-			return nil
+			return fmt.Errorf("stat %s: %w", path, fstatErr)
 		}
 		if !fi.Mode().IsRegular() {
 			slog.Warn("Skipping file: not regular after open",
@@ -1180,17 +1175,15 @@ func dirFingerprint(dir string) (string, error) {
 		fmt.Fprintf(h, "%d\x00%s\x00%d\x00", len(rel), rel, fi.Size())
 		n, copyErr := io.Copy(h, f)
 		if copyErr != nil {
-			walkErr = fmt.Errorf("reading %s: %w", path, copyErr)
-			return nil
+			return fmt.Errorf("reading %s: %w", path, copyErr)
 		}
 		if n != fi.Size() {
-			walkErr = fmt.Errorf("reading %s: file size changed from %d to %d bytes", path, fi.Size(), n)
-			return nil
+			return fmt.Errorf("reading %s: file size changed from %d to %d bytes", path, fi.Size(), n)
 		}
 		return nil
 	})
-	if walkErr != nil {
-		return "", walkErr
+	if err != nil {
+		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

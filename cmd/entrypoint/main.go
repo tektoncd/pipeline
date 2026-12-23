@@ -28,12 +28,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/google/go-containerregistry/pkg/authn"
-	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/tektoncd/pipeline/cmd/entrypoint/subcommands"
 	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1/types"
 	"github.com/tektoncd/pipeline/pkg/artifactstorage"
-	ocibackend "github.com/tektoncd/pipeline/pkg/artifactstorage/oci"
+	execprovider "github.com/tektoncd/pipeline/pkg/artifactstorage/exec"
 	"github.com/tektoncd/pipeline/pkg/credentials/dockercreds"
 	"github.com/tektoncd/pipeline/pkg/credentials/gitcreds"
 	credwriter "github.com/tektoncd/pipeline/pkg/credentials/writer"
@@ -77,6 +75,30 @@ const (
 	defaultWaitPollingInterval = time.Second
 	TektonPlatformCommandsEnv  = "TEKTON_PLATFORM_COMMANDS"
 )
+
+func configureArtifactProvider(e *entrypoint.Entrypointer, backend string, insecure bool, dockerConfig string) error {
+	if len(e.ArtifactInputs) == 0 && len(e.ArtifactOutputs) == 0 {
+		return nil
+	}
+
+	var opts []execprovider.Option
+	if insecure {
+		opts = append(opts, execprovider.WithInsecure(true))
+	}
+	if dockerConfig != "" {
+		opts = append(opts, execprovider.WithDockerConfig(dockerConfig))
+	}
+	registry := artifactstorage.NewRegistry()
+	if err := registry.Register(execprovider.NewProvider("/tekton/bin/artifact-transport", opts...)); err != nil {
+		return err
+	}
+	provider, err := registry.Get(backend)
+	if err != nil {
+		return err
+	}
+	e.ArtifactProvider = provider
+	return nil
+}
 
 func main() {
 	// Add credential flags originally introduced with our legacy credentials helper
@@ -185,30 +207,8 @@ func main() {
 		}
 		e.ArtifactOutputs = ao
 	}
-	if len(e.ArtifactInputs) > 0 || len(e.ArtifactOutputs) > 0 {
-		var keychain authn.Keychain = authn.DefaultKeychain
-		if *artifactDockerConfig != "" {
-			artifactKeychain, err := entrypoint.NewKeychainFromDockerConfig(*artifactDockerConfig)
-			if err != nil {
-				log.Fatalf("Error loading artifact docker config: %v", err)
-			}
-			keychain = authn.NewMultiKeychain(artifactKeychain, authn.DefaultKeychain)
-		}
-
-		registry := artifactstorage.NewRegistry()
-		ociProvider := ocibackend.NewOCIProvider("",
-			ocibackend.WithInsecure(*artifactInsecure),
-			ocibackend.WithRemoteOptions(remote.WithAuthFromKeychain(keychain)),
-		)
-		if err := registry.Register(ociProvider); err != nil {
-			log.Fatalf("Error registering OCI artifact provider: %v", err)
-		}
-
-		provider, err := registry.Get(*artifactBackend)
-		if err != nil {
-			log.Fatalf("Error resolving artifact backend %q: %v", *artifactBackend, err)
-		}
-		e.ArtifactProvider = provider
+	if err := configureArtifactProvider(&e, *artifactBackend, *artifactInsecure, *artifactDockerConfig); err != nil {
+		log.Fatalf("Error resolving artifact backend: %v", err)
 	}
 
 	// Copy any creds injected by the controller into the $HOME directory of the current

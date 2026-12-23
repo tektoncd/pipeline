@@ -17,9 +17,21 @@ limitations under the License.
 package subcommands
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/tektoncd/pipeline/pkg/entrypoint"
+	"github.com/tektoncd/pipeline/pkg/entrypoint/pipeline"
 )
 
 func TestEntrypointInit(t *testing.T) {
@@ -29,6 +41,71 @@ func TestEntrypointInit(t *testing.T) {
 	if err := os.WriteFile(src, []byte("hello world"), 0700); err != nil {
 		t.Fatalf("error writing source file: %v", err)
 	}
+
+	t.Run("inline artifacts", func(t *testing.T) {
+		var archive bytes.Buffer
+		gz := gzip.NewWriter(&archive)
+		tw := tar.NewWriter(gz)
+		content := []byte("inline content")
+		if err := tw.WriteHeader(&tar.Header{Name: "data.txt", Mode: 0o644, Size: int64(len(content))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(content); err != nil {
+			t.Fatal(err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(archive.Bytes())
+		for _, tt := range []struct {
+			name    string
+			digest  string
+			wantErr bool
+		}{
+			{name: "valid", digest: hex.EncodeToString(digest[:])},
+			{name: "incorrect digest", digest: strings.Repeat("0", 64), wantErr: true},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				dir := t.TempDir()
+				oldRoot := tektonRoot
+				tektonRoot = dir
+				t.Cleanup(func() { tektonRoot = oldRoot })
+				if err := os.Mkdir(filepath.Join(dir, "steps"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				src, dst := filepath.Join(dir, "entrypoint"), filepath.Join(dir, "copy")
+				if err := os.WriteFile(src, []byte("binary"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				inputs, err := json.Marshal([]entrypoint.ArtifactInput{
+					{Name: "data", Path: filepath.Join(dir, "artifacts"), Inline: base64.StdEncoding.EncodeToString(archive.Bytes()), Digest: map[string]string{"sha256": tt.digest}},
+					{Name: "ref", Reference: true},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv(pipeline.InlineArtifactInputsEnv, string(inputs))
+				err = Process([]string{InitCommand, src, dst, "step"})
+				if tt.wantErr {
+					if err == nil || !strings.Contains(err.Error(), "digest") {
+						t.Fatalf("entrypointInit error = %v, want digest error", err)
+					}
+					return
+				}
+				var ok OK
+				if !errors.As(err, &ok) {
+					t.Fatalf("init result = %v, want success", err)
+				}
+				got, err := os.ReadFile(filepath.Join(dir, "artifacts", "data.txt"))
+				if err != nil || !bytes.Equal(got, content) {
+					t.Fatalf("inline content = %q, err = %v", got, err)
+				}
+			})
+		}
+	})
 
 	// Override tektonRoot for testing.
 	tektonRoot = tmp

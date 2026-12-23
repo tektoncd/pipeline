@@ -242,11 +242,14 @@ func DownloadArtifact(ctx context.Context, input ArtifactInput, provider artifac
 	if err != nil {
 		return fmt.Errorf("fetching artifact %q from %s: %w", input.Name, input.URI, err)
 	}
-	defer rc.Close()
 
 	data, err := io.ReadAll(rc)
+	closeErr := rc.Close()
 	if err != nil {
-		return fmt.Errorf("reading artifact %q from %s: %w", input.Name, input.URI, err)
+		return fmt.Errorf("reading artifact %q from %s: %w", input.Name, input.URI, errors.Join(err, closeErr))
+	}
+	if closeErr != nil {
+		return fmt.Errorf("fetching artifact %q from %s: %w", input.Name, input.URI, closeErr)
 	}
 
 	if err := verifyDigest(data, input.Digest); err != nil {
