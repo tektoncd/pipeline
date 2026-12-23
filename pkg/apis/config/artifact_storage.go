@@ -28,19 +28,24 @@ const (
 	// ArtifactStorageConfigName is the name of the ConfigMap for artifact storage configuration.
 	ArtifactStorageConfigName = "config-artifact-storage"
 
-	enabledKey              = "enabled"
-	backendKey              = "backend"
-	inlineThresholdKey      = "inline-threshold"
-	ociRepositoryKey        = "oci-repository"
-	insecureKey             = "insecure"
-	ociCredentialsSecretKey = "oci.credentialsSecret"
-	ociAttachReferrersKey   = "oci.attachReferrers"
-	ociTagPatternKey        = "oci.tagPattern"
-	ociGroupByPipelineRun   = "oci.groupByPipelineRun"
+	enabledKey            = "enabled"
+	backendKey            = "backend"
+	inlineThresholdKey    = "inline-threshold"
+	ociRepositoryKey      = "oci-repository"
+	insecureKey           = "insecure"
+	ociAttachReferrersKey = "oci.attachReferrers"
+	ociTagPatternKey      = "oci.tagPattern"
+	ociGroupByPipelineRun = "oci.groupByPipelineRun"
 
 	DefaultBackend         = "oci"
 	DefaultInlineThreshold = 512
 	DefaultTagPattern      = "{{namespace}}.{{taskrun}}.{{artifact}}"
+
+	// ArtifactRegistryCredentialsSecret is the only secret name the
+	// controller will read from the system namespace for artifact
+	// registry authentication. Admins must create a secret with this
+	// exact name; arbitrary secret names are rejected.
+	ArtifactRegistryCredentialsSecret = "tekton-artifact-registry-credentials" //nolint:gosec // not a credential, just a constant name
 
 	// Annotation keys for Pipeline/PipelineRun-level overrides (levels 1 & 2).
 	// Only oci-repository and inline-threshold are configurable at this level;
@@ -55,16 +60,6 @@ const (
 	// message. At 1024 raw bytes the base64 encoding is 1368 bytes
 	// which, with JSON framing, fits safely within that limit.
 	MaxInlineThreshold = 1024
-
-	// PodInlineBudget is the maximum total raw bytes of inline artifact
-	// content across all steps in a Pod.
-	PodInlineBudget = 2048
-
-	// InlineBudgetFile is the well-known path where the entrypoint
-	// persists cumulative inline consumption across steps. This must
-	// be on a volume shared and writable by all step containers;
-	// /tekton/artifacts is an emptyDir mounted in every step.
-	InlineBudgetFile = "/tekton/artifacts/.inline-budget"
 )
 
 // ArtifactStorage holds configuration for OCI-based artifact storage.
@@ -82,9 +77,6 @@ type ArtifactStorage struct {
 	// Insecure allows plain HTTP and skips TLS certificate verification
 	// for the OCI registry.
 	Insecure bool
-	// OCICredentialsSecret is the name of a kubernetes.io/dockerconfigjson Secret
-	// for OCI registry authentication. If empty, ServiceAccount imagePullSecrets are used.
-	OCICredentialsSecret string
 	// OCIAttachReferrers controls whether output artifacts are attached as
 	// OCI referrers to subject artifacts after a PipelineRun completes.
 	OCIAttachReferrers bool
@@ -146,10 +138,6 @@ func NewArtifactStorageFromMap(cfgMap map[string]string) (*ArtifactStorage, erro
 			return nil, fmt.Errorf("failed parsing artifact storage config %q: %w for key %s", v, err, insecureKey)
 		}
 		as.Insecure = b
-	}
-
-	if v, ok := cfgMap[ociCredentialsSecretKey]; ok {
-		as.OCICredentialsSecret = v
 	}
 
 	if v, ok := cfgMap[ociAttachReferrersKey]; ok {
@@ -240,10 +228,6 @@ func ApplyOverridesFromMap(base *ArtifactStorage, cfgMap map[string]string) erro
 			return fmt.Errorf("failed parsing artifact storage override %q: %w for key %s", v, err, insecureKey)
 		}
 		base.Insecure = b
-	}
-
-	if v, ok := cfgMap[ociCredentialsSecretKey]; ok {
-		base.OCICredentialsSecret = v
 	}
 
 	if v, ok := cfgMap[ociAttachReferrersKey]; ok {

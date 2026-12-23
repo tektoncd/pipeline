@@ -23,32 +23,27 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/google/go-containerregistry/pkg/name"
-	v1 "github.com/google/go-containerregistry/pkg/v1"
-	"github.com/google/go-containerregistry/pkg/v1/empty"
-	"github.com/google/go-containerregistry/pkg/v1/mutate"
-	"github.com/google/go-containerregistry/pkg/v1/remote"
-	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
-	"github.com/google/go-containerregistry/pkg/v1/static"
-	"github.com/google/go-containerregistry/pkg/v1/types"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/oras-project/oras-go/v3/content"
+	"github.com/oras-project/oras-go/v3/registry/remote"
+	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 
 	v1types "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1/types"
 	"github.com/tektoncd/pipeline/pkg/artifactstorage"
 )
 
 // OCIProvider implements the Provider and ContentAddressedProvider interfaces
-// using OCI registries via go-containerregistry.
+// using OCI registries via oras-go/v2.
 type OCIProvider struct {
 	repository string
 	insecure   bool
-	remoteOpts []remote.Option
+	client     *auth.Client
 }
 
 var _ artifactstorage.Provider = (*OCIProvider)(nil)
@@ -57,17 +52,17 @@ var _ artifactstorage.ContentAddressedProvider = (*OCIProvider)(nil)
 // Option configures the OCI provider.
 type Option func(*OCIProvider)
 
-// WithInsecure allows plain HTTP transport.
+// WithInsecure allows plain HTTP transport and skips TLS verification.
 func WithInsecure(insecure bool) Option {
 	return func(p *OCIProvider) {
 		p.insecure = insecure
 	}
 }
 
-// WithRemoteOptions appends remote.Option values used for all registry calls.
-func WithRemoteOptions(opts ...remote.Option) Option {
+// WithAuthClient sets the auth client used for all registry calls.
+func WithAuthClient(c *auth.Client) Option {
 	return func(p *OCIProvider) {
-		p.remoteOpts = append(p.remoteOpts, opts...)
+		p.client = c
 	}
 }
 
@@ -84,35 +79,43 @@ func NewOCIProvider(repository string, opts ...Option) *OCIProvider {
 
 func (p *OCIProvider) Name() string { return "oci" }
 
-// ContentAddressed returns true because Fetch already verifies ref.Digest
-// internally. This tells VerifiedFetch to skip its own redundant check.
 func (p *OCIProvider) ContentAddressed() bool { return true }
 
-func (p *OCIProvider) nameOpts() []name.Option {
+func (p *OCIProvider) newRepo(reference string) (*remote.Repository, error) {
+	repo, err := remote.NewRepository(reference)
+	if err != nil {
+		return nil, err
+	}
+	repo.Registry.PlainHTTP = p.insecure
+	if p.client != nil {
+		repo.Registry.Client = p.client
+	}
 	if p.insecure {
-		return []name.Option{name.Insecure}
+		if p.client != nil {
+			clientCopy := p.client.Clone()
+			clientCopy.Client = &http.Client{
+				Transport: &http.Transport{
+					TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // user opted in
+				},
+			}
+			repo.Registry.Client = clientCopy
+		} else {
+			repo.Registry.Client = &auth.Client{
+				Client: &http.Client{
+					Transport: &http.Transport{
+						TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // user opted in
+					},
+				},
+			}
+		}
 	}
-	return nil
-}
-
-func (p *OCIProvider) buildRemoteOpts(ctx context.Context) []remote.Option {
-	opts := make([]remote.Option, 0, len(p.remoteOpts)+2)
-	if ctx != nil {
-		opts = append(opts, remote.WithContext(ctx))
-	}
-	opts = append(opts, p.remoteOpts...)
-	if p.insecure {
-		opts = append(opts, remote.WithTransport(&http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // user opted in
-		}))
-	}
-	return opts
+	return repo, nil
 }
 
 const artifactConfigMediaType = "application/vnd.tekton.artifact.config.v1+json"
 
-func (p *OCIProvider) Store(ctx context.Context, opts artifactstorage.StoreOptions, content io.Reader) (*v1types.ArtifactStorageRef, error) {
-	data, err := io.ReadAll(content)
+func (p *OCIProvider) Store(ctx context.Context, opts artifactstorage.StoreOptions, contentReader io.Reader) (*v1types.ArtifactStorageRef, error) {
+	data, err := io.ReadAll(contentReader)
 	if err != nil {
 		return nil, fmt.Errorf("reading content: %w", err)
 	}
@@ -121,16 +124,9 @@ func (p *OCIProvider) Store(ctx context.Context, opts artifactstorage.StoreOptio
 	h.Write(data)
 	contentDigest := hex.EncodeToString(h.Sum(nil))
 
-	layerMediaType := types.MediaType(opts.MediaType)
+	layerMediaType := opts.MediaType
 	if layerMediaType == "" {
-		layerMediaType = types.MediaType(detectContentType(data))
-	}
-
-	layer := static.NewLayer(data, layerMediaType)
-
-	img, err := mutate.AppendLayers(mutate.MediaType(empty.Image, types.OCIManifestSchema1), layer)
-	if err != nil {
-		return nil, fmt.Errorf("creating image with layer: %w", err)
+		layerMediaType = detectContentType(data)
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -148,13 +144,11 @@ func (p *OCIProvider) Store(ctx context.Context, opts artifactstorage.StoreOptio
 		Created: now,
 	}
 	cfgBlob.Artifact.Name = opts.ArtifactName
-	cfgBlob.Artifact.ContentType = string(layerMediaType)
-
+	cfgBlob.Artifact.ContentType = layerMediaType
 	annotations := map[string]string{
 		"dev.tekton.artifact/name":    opts.ArtifactName,
 		"dev.tekton.artifact/created": now,
 	}
-
 	if opts.TaskRun != "" {
 		cfgBlob.Artifact.TaskRun = opts.TaskRun
 		annotations["dev.tekton.artifact/taskrun"] = opts.TaskRun
@@ -168,109 +162,119 @@ func (p *OCIProvider) Store(ctx context.Context, opts artifactstorage.StoreOptio
 		annotations["dev.tekton.artifact/namespace"] = opts.Namespace
 	}
 
+	repoName := opts.Repository
+	if repoName == "" {
+		repoName = p.repository
+	}
+
+	repo, err := p.newRepo(repoName)
+	if err != nil {
+		return nil, fmt.Errorf("creating repository client for %q: %w", repoName, err)
+	}
+
+	// Push the content layer as a blob.
+	layerDesc := content.NewDescriptorFromBytes(layerMediaType, data)
+	if err := repo.Push(ctx, layerDesc, bytes.NewReader(data)); err != nil {
+		return nil, fmt.Errorf("pushing content blob: %w", err)
+	}
+
+	// Push the config blob.
 	cfgJSON, err := json.Marshal(cfgBlob)
 	if err != nil {
 		return nil, fmt.Errorf("marshaling config blob: %w", err)
 	}
+	cfgDesc := content.NewDescriptorFromBytes(artifactConfigMediaType, cfgJSON)
+	if err := repo.Push(ctx, cfgDesc, bytes.NewReader(cfgJSON)); err != nil {
+		return nil, fmt.Errorf("pushing config blob: %w", err)
+	}
 
-	img, err = mutate.AppendLayers(img, static.NewLayer(cfgJSON, artifactConfigMediaType))
+	// Build and push the manifest.
+	manifest := ocispec.Manifest{
+		MediaType:   ocispec.MediaTypeImageManifest,
+		Config:      cfgDesc,
+		Layers:      []ocispec.Descriptor{layerDesc},
+		Annotations: annotations,
+	}
+	manifest.SchemaVersion = 2
+
+	manifestJSON, err := json.Marshal(manifest)
 	if err != nil {
-		return nil, fmt.Errorf("appending config layer: %w", err)
+		return nil, fmt.Errorf("marshaling manifest: %w", err)
 	}
-	img = mutate.ConfigMediaType(img, artifactConfigMediaType)
+	manifestDesc := content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, manifestJSON)
 
-	img = mutate.Annotations(img, annotations).(v1.Image)
-
-	repo := opts.Repository
-	if repo == "" {
-		repo = p.repository
-	}
-
-	parsedRepo, err := name.NewRepository(repo, p.nameOpts()...)
-	if err != nil {
-		return nil, fmt.Errorf("parsing repository %q: %w", repo, err)
-	}
-
-	digest, err := img.Digest()
-	if err != nil {
-		return nil, fmt.Errorf("computing digest: %w", err)
-	}
-
-	ref := parsedRepo.Digest(digest.String())
-
-	if err := remote.Write(ref, img, p.buildRemoteOpts(ctx)...); err != nil {
-		return nil, fmt.Errorf("pushing artifact to %s: %w", ref.String(), err)
+	// Tag with digest-based tag for retention (prevents untagged cleanup).
+	tag := strings.Replace(manifestDesc.Digest.String(), ":", "-", 1)
+	if err := repo.PushReference(ctx, manifestDesc, bytes.NewReader(manifestJSON), tag); err != nil {
+		return nil, fmt.Errorf("pushing tagged manifest to %s:%s: %w", repoName, tag, err)
 	}
 
 	return &v1types.ArtifactStorageRef{
 		Backend:     "oci",
-		Location:    ref.String(),
+		Location:    repoName + "@" + manifestDesc.Digest.String(),
 		Digest:      "sha256:" + contentDigest,
-		ContentType: string(layerMediaType),
+		ContentType: layerMediaType,
 	}, nil
 }
 
 func (p *OCIProvider) Fetch(ctx context.Context, ref *v1types.ArtifactStorageRef) (io.ReadCloser, error) {
-	parsed, err := name.ParseReference(ref.Location, p.nameOpts()...)
+	repoName, digestRef := splitLocation(ref.Location)
+	repo, err := p.newRepo(repoName)
 	if err != nil {
-		return nil, fmt.Errorf("parsing artifact reference %q: %w", ref.Location, err)
+		return nil, fmt.Errorf("creating repository client for %q: %w", repoName, err)
 	}
 
-	img, err := remote.Image(parsed, p.buildRemoteOpts(ctx)...)
+	// Resolve the reference to get the manifest descriptor.
+	manifestDesc, err := repo.Resolve(ctx, digestRef)
 	if err != nil {
-		return nil, fmt.Errorf("pulling artifact from %s: %w", ref.Location, err)
+		return nil, fmt.Errorf("resolving artifact %q: %w", ref.Location, err)
 	}
 
-	layers, err := img.Layers()
+	// Fetch the manifest to find the first layer.
+	manifestRC, err := repo.Fetch(ctx, manifestDesc)
 	if err != nil {
-		return nil, fmt.Errorf("getting layers: %w", err)
+		return nil, fmt.Errorf("fetching manifest from %s: %w", ref.Location, err)
 	}
-	if len(layers) == 0 {
+	defer manifestRC.Close()
+
+	var manifest ocispec.Manifest
+	if err := json.NewDecoder(manifestRC).Decode(&manifest); err != nil {
+		return nil, fmt.Errorf("decoding manifest: %w", err)
+	}
+	if len(manifest.Layers) == 0 {
 		return nil, fmt.Errorf("artifact at %s has no layers", ref.Location)
 	}
 
-	rc, err := layerReadCloser(layers[0])
+	// Fetch the first layer (content blob).
+	layerRC, err := repo.Fetch(ctx, manifest.Layers[0])
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("fetching layer from %s: %w", ref.Location, err)
 	}
 
-	if digest := strings.TrimPrefix(ref.Digest, "sha256:"); digest != "" {
-		return artifactstorage.NewVerifyingReader(rc, digest), nil
+	if digestStr := strings.TrimPrefix(ref.Digest, "sha256:"); digestStr != "" {
+		return artifactstorage.NewVerifyingReader(layerRC, digestStr), nil
 	}
-	return rc, nil
+	return layerRC, nil
 }
 
-func (p *OCIProvider) Delete(ctx context.Context, ref *v1types.ArtifactStorageRef) error {
-	parsed, err := name.ParseReference(ref.Location, p.nameOpts()...)
-	if err != nil {
-		return fmt.Errorf("parsing artifact reference %q: %w", ref.Location, err)
+// splitLocation splits a location like "host/repo@sha256:abc" or "host/repo:tag"
+// into the bare repository name and the full reference. v3 of oras-go requires
+// NewRepository to receive a plain repository without tag or digest.
+func splitLocation(location string) (repo, reference string) {
+	if idx := strings.Index(location, "@"); idx >= 0 {
+		return location[:idx], location
 	}
-	return remote.Delete(parsed, p.buildRemoteOpts(ctx)...)
-}
-
-func (p *OCIProvider) Exists(ctx context.Context, ref *v1types.ArtifactStorageRef) (bool, error) {
-	parsed, err := name.ParseReference(ref.Location, p.nameOpts()...)
-	if err != nil {
-		return false, fmt.Errorf("parsing artifact reference %q: %w", ref.Location, err)
+	// Handle tag references like "host/repo:tag". The tag is after the last ":"
+	// but only if it comes after the last "/", to avoid splitting on the port
+	// in "host:port/repo".
+	lastSlash := strings.LastIndex(location, "/")
+	if idx := strings.LastIndex(location, ":"); idx > lastSlash {
+		return location[:idx], location
 	}
-
-	_, err = remote.Head(parsed, p.buildRemoteOpts(ctx)...)
-	if err != nil {
-		if isNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("checking artifact at %s: %w", ref.Location, err)
-	}
-	return true, nil
-}
-
-func layerReadCloser(layer v1.Layer) (io.ReadCloser, error) {
-	return layer.Compressed()
+	return location, location
 }
 
 // detectContentType sniffs the content bytes and returns a MIME type.
-// It improves on http.DetectContentType by recognising JSON and XML,
-// which the standard library reports as "text/plain".
 func detectContentType(data []byte) string {
 	trimmed := bytes.TrimLeft(data, " \t\r\n")
 	if len(trimmed) > 0 {
@@ -286,22 +290,4 @@ func detectContentType(data []byte) string {
 		return "text/plain; charset=utf-8"
 	}
 	return "application/octet-stream"
-}
-
-// isNotFound checks if the error indicates a 404 / not-found response
-// by inspecting the structured transport.Error from go-containerregistry.
-func isNotFound(err error) bool {
-	var terr *transport.Error
-	if !errors.As(err, &terr) {
-		return false
-	}
-	if terr.StatusCode == http.StatusNotFound {
-		return true
-	}
-	for _, d := range terr.Errors {
-		if d.Code == transport.ManifestUnknownErrorCode || d.Code == transport.NameUnknownErrorCode {
-			return true
-		}
-	}
-	return false
 }

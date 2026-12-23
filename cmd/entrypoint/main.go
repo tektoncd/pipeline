@@ -30,6 +30,8 @@ import (
 
 	"github.com/tektoncd/pipeline/cmd/entrypoint/subcommands"
 	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1/types"
+	"github.com/tektoncd/pipeline/pkg/artifactstorage"
+	execprovider "github.com/tektoncd/pipeline/pkg/artifactstorage/exec"
 	"github.com/tektoncd/pipeline/pkg/credentials/dockercreds"
 	"github.com/tektoncd/pipeline/pkg/credentials/gitcreds"
 	credwriter "github.com/tektoncd/pipeline/pkg/credentials/writer"
@@ -58,12 +60,45 @@ var (
 	stepMetadataDir            = flag.String("step_metadata_dir", "", "If specified, create directory to store the step metadata e.g. /tekton/steps/<step-name>/")
 	resultExtractionMethod     = flag.String("result_from", entrypoint.ResultExtractionMethodTerminationMessage, "The method using which to extract results from tasks. Default is using the termination message.")
 	compressTerminationMessage = flag.Bool("compress_termination_message", false, "If true, compress termination messages with flate to fit more results in the 4KB Kubernetes limit.")
+	artifactInputs             = flag.String("artifact_inputs", "", "JSON-encoded artifact inputs to download before step execution")
+	artifactOutputs            = flag.String("artifact_outputs", "", "JSON-encoded artifact outputs to upload after step execution")
+	artifactBackend            = flag.String("artifact_backend", "oci", "Storage backend for content artifacts (e.g., oci)")
+	artifactInsecure           = flag.Bool("artifact_insecure", false, "Allow plain HTTP and skip TLS verification for artifact registry")
+	artifactDockerConfig       = flag.String("artifact_docker_config", "", "Path to Docker config JSON file for artifact registry authentication")
+	artifactInlineThreshold    = flag.Int("artifact_inline_threshold", 0, "Size in bytes below which artifact content is inlined in status instead of uploading to the backend")
+	artifactTaskRun            = flag.String("artifact_taskrun", "", "Name of the TaskRun to display as OCI artifact manifest annotations")
+	artifactPipelineRun        = flag.String("artifact_pipelinerun", "", "Name of the PipelineRun to display as OCI artifact manifest annotations")
+	artifactNamespace          = flag.String("artifact_namespace", "", "Namespace where workloads are created")
 )
 
 const (
 	defaultWaitPollingInterval = time.Second
 	TektonPlatformCommandsEnv  = "TEKTON_PLATFORM_COMMANDS"
 )
+
+func configureArtifactProvider(e *entrypoint.Entrypointer, backend string, insecure bool, dockerConfig string) error {
+	if len(e.ArtifactInputs) == 0 && len(e.ArtifactOutputs) == 0 {
+		return nil
+	}
+
+	var opts []execprovider.Option
+	if insecure {
+		opts = append(opts, execprovider.WithInsecure(true))
+	}
+	if dockerConfig != "" {
+		opts = append(opts, execprovider.WithDockerConfig(dockerConfig))
+	}
+	registry := artifactstorage.NewRegistry()
+	if err := registry.Register(execprovider.NewProvider("/tekton/bin/artifact-transport", opts...)); err != nil {
+		return err
+	}
+	provider, err := registry.Get(backend)
+	if err != nil {
+		return err
+	}
+	e.ArtifactProvider = provider
+	return nil
+}
 
 func main() {
 	// Add credential flags originally introduced with our legacy credentials helper
@@ -152,6 +187,28 @@ func main() {
 		SpireWorkloadAPI:           spireWorkloadAPI,
 		ResultExtractionMethod:     *resultExtractionMethod,
 		CompressTerminationMessage: *compressTerminationMessage,
+		ArtifactInlineThreshold:    *artifactInlineThreshold,
+		ArtifactTaskRun:            *artifactTaskRun,
+		ArtifactPipelineRun:        *artifactPipelineRun,
+		ArtifactNamespace:          *artifactNamespace,
+	}
+
+	if *artifactInputs != "" {
+		ai, err := entrypoint.ParseArtifactInputs(*artifactInputs)
+		if err != nil {
+			log.Fatalf("Error parsing artifact inputs: %v", err)
+		}
+		e.ArtifactInputs = ai
+	}
+	if *artifactOutputs != "" {
+		ao, err := entrypoint.ParseArtifactOutputs(*artifactOutputs)
+		if err != nil {
+			log.Fatalf("Error parsing artifact outputs: %v", err)
+		}
+		e.ArtifactOutputs = ao
+	}
+	if err := configureArtifactProvider(&e, *artifactBackend, *artifactInsecure, *artifactDockerConfig); err != nil {
+		log.Fatalf("Error resolving artifact backend: %v", err)
 	}
 
 	// Copy any creds injected by the controller into the $HOME directory of the current

@@ -9,7 +9,6 @@ data:
   inline-threshold: "1024"
   oci-repository: "registry:5000/artifacts"
   insecure: "true"
-  oci.credentialsSecret: "my-registry-creds"
   oci.attachReferrers: "true"
   oci.tagPattern: "{{namespace}}.{{taskrun}}.{{artifact}}"
   oci.groupByPipelineRun: "false"

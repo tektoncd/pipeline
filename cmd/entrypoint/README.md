@@ -36,6 +36,8 @@ The following flags are available:
 - `-spire_socket_path`: This flag makes sense only when enable_spire is set. 
   When enable_spire is set, spire_socket_path is used to point to the
   SPIRE agent socket for SPIFFE workload API.
+- `-artifact_backend`: Artifact storage backend. Defaults to `oci`; an
+  unsupported backend is rejected when artifact inputs or outputs are configured.
 
 Any extra positional arguments are passed to the original entrypoint command.
 

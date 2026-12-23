@@ -39,9 +39,10 @@ import (
 )
 
 const (
-	binVolumeName    = "tekton-internal-bin"
-	binDir           = "/tekton/bin"
-	entrypointBinary = binDir + "/entrypoint"
+	binVolumeName           = "tekton-internal-bin"
+	binDir                  = "/tekton/bin"
+	entrypointBinary        = binDir + "/entrypoint"
+	artifactTransportBinary = binDir + "/artifact-transport"
 
 	runVolumeName = "tekton-internal-run"
 
@@ -125,7 +126,7 @@ var (
 // command, we must have fetched the image's ENTRYPOINT before calling this
 // method, using entrypoint_lookup.go.
 // Additionally, Step timeouts are added as entrypoint flag.
-func orderContainers(ctx context.Context, commonExtraEntrypointArgs []string, steps []corev1.Container, taskSpec *v1.TaskSpec, breakpointConfig *v1.TaskRunDebug, waitForReadyAnnotation, enableKeepPodOnCancel bool) ([]corev1.Container, error) {
+func orderContainers(ctx context.Context, commonExtraEntrypointArgs []string, steps []corev1.Container, taskSpec *v1.TaskSpec, breakpointConfig *v1.TaskRunDebug, waitForReadyAnnotation, enableKeepPodOnCancel bool, artifactDockerConfigFlag string) ([]corev1.Container, error) {
 	if len(steps) == 0 {
 		return nil, errors.New("no steps specified")
 	}
@@ -182,6 +183,9 @@ func orderContainers(ctx context.Context, commonExtraEntrypointArgs []string, st
 						return nil, fmt.Errorf("faile to resolve when %w", err)
 					}
 					argsForEntrypoint = append(argsForEntrypoint, "--when_expressions", string(marshal))
+				}
+				if artifactDockerConfigFlag != "" && stepNeedsArtifactCreds(taskSpec.Steps[i], taskSpec) {
+					argsForEntrypoint = append(argsForEntrypoint, "-artifact_docker_config", artifactDockerConfigFlag)
 				}
 			}
 			argsForEntrypoint = append(argsForEntrypoint, resultArgument(steps, taskSpec.Results)...)

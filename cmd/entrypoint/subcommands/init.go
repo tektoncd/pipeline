@@ -16,6 +16,15 @@ limitations under the License.
 
 package subcommands
 
+import (
+	"context"
+	"fmt"
+	"os"
+
+	"github.com/tektoncd/pipeline/pkg/entrypoint"
+	"github.com/tektoncd/pipeline/pkg/entrypoint/pipeline"
+)
+
 // InitCommand is the name of main initialization command
 const InitCommand = "init"
 
@@ -25,5 +34,30 @@ func entrypointInit(src, dst string, steps []string) error {
 	if err := cp(src, dst); err != nil {
 		return err
 	}
-	return stepInit(steps)
+	if err := stepInit(steps); err != nil {
+		return err
+	}
+	inputsJSON := os.Getenv(pipeline.InlineArtifactInputsEnv)
+	if inputsJSON == "" {
+		return nil
+	}
+	inputs, err := entrypoint.ParseArtifactInputs(inputsJSON)
+	if err != nil {
+		return fmt.Errorf("parsing inline artifact inputs: %w", err)
+	}
+	for _, input := range inputs {
+		if input.Reference {
+			continue
+		}
+		if input.Inline == "" {
+			return fmt.Errorf("artifact %q is not inline", input.Name)
+		}
+		if err := os.MkdirAll(input.Path, 0o755); err != nil {
+			return fmt.Errorf("creating directory for artifact %q: %w", input.Name, err)
+		}
+		if err := entrypoint.DownloadArtifact(context.Background(), input, nil); err != nil {
+			return fmt.Errorf("extracting artifact %q: %w", input.Name, err)
+		}
+	}
+	return nil
 }

@@ -213,6 +213,22 @@ data:
         memory: "512Mi"
         cpu: "500m"
   
+    artifact-transport: # copies the helper when needed without a registry input
+      requests:
+        memory: "64Mi"
+        cpu: "250m"
+      limits:
+        memory: "256Mi"
+        cpu: "500m"
+  
+    artifact-fetch: # fetches registry inputs and copies the helper when uploads may be needed
+      requests:
+        memory: "64Mi"
+        cpu: "250m"
+      limits:
+        memory: "256Mi"
+        cpu: "500m"
+  
     prefix-scripts: # updates resource requirements of containers which starts with 'scripts-'
       requests:
         memory: "64Mi"
@@ -240,7 +256,7 @@ data:
 
 Any resource requirements set at the `Task` and `TaskRun` levels will override the default one specified in the `config-defaults` configmap.
 
-To make Tekton internal containers compatible with namespaces that require explicit requests and limits, configure named entries for `prepare`, `place-scripts`, `working-dir-initializer`, and `sidecar-tekton-log-results`, as in the following example:
+To make Tekton internal containers compatible with namespaces that require explicit requests and limits, configure named entries for `prepare`, `place-scripts`, `working-dir-initializer`, `sidecar-tekton-log-results`, and (when needed for artifacts) `artifact-transport` and `artifact-fetch`, as in the following example:
 
 ```yaml
 apiVersion: v1
@@ -278,6 +294,20 @@ data:
       limits:
         cpu: "50m"
         memory: "32Mi"
+    artifact-transport: # when the helper needs to be copied without a fetch
+      requests:
+        cpu: "100m"
+        memory: "32Mi"
+      limits:
+        cpu: "100m"
+        memory: "32Mi"
+    artifact-fetch: # for registry-backed inputs
+      requests:
+        cpu: "100m"
+        memory: "64Mi"
+      limits:
+        cpu: "100m"
+        memory: "64Mi"
 ```
 
 ### Performance tuning
@@ -306,7 +336,18 @@ data:
       requests:
         cpu: "100m"
         memory: "16Mi"
+    artifact-transport:
+      requests:
+        cpu: "100m"
+        memory: "32Mi"
+    artifact-fetch:
+      requests:
+        cpu: "100m"
+        memory: "64Mi"
 ```
+
+The `artifact-transport` and `artifact-fetch` init containers are only injected when
+the `enable-artifacts` feature flag is enabled and registry work may be needed.
 
 ## Customizing basic execution parameters
 
