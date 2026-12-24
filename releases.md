@@ -41,6 +41,12 @@ Further documentation available:
 
 ## Release
 
+### v1.20
+- **Latest Release**: [v1.20.0][v1.20-0] (2026-12-24) ([docs][v1.20-0-docs], [examples][v1.20-0-examples])
+- **Initial Release**: [v1.20.0][v1.20-0] (2026-12-24)
+- **End of Life**: 2027-01-24
+- **Patch Releases**: [v1.20.0][v1.20-0]
+
 ### v1.19
 - **Latest Release**: [v1.19.0][v1.19-0] (2026-11-30) ([docs][v1.19-0-docs], [examples][v1.19-0-examples])
 - **Initial Release**: [v1.19.0][v1.19-0] (2026-11-30)
@@ -382,6 +388,7 @@ Older releases are EOL and available on [GitHub][tekton-pipeline-releases].
 [release-notes-standards]:
     https://github.com/tektoncd/community/blob/main/standards.md#release-notes
 
+[v1.20-0]: https://github.com/tektoncd/pipeline/releases/tag/v1.20.0
 [v1.19-0]: https://github.com/tektoncd/pipeline/releases/tag/v1.19.0
 [v1.18-0]: https://github.com/tektoncd/pipeline/releases/tag/v1.18.0
 [v1.17-1]: https://github.com/tektoncd/pipeline/releases/tag/v1.17.1
@@ -513,6 +520,7 @@ Older releases are EOL and available on [GitHub][tekton-pipeline-releases].
 [v0-37-5]: https://github.com/tektoncd/pipeline/releases/tag/v0.37.5
 [v0-37-0]: https://github.com/tektoncd/pipeline/releases/tag/v0.37.0
 
+[v1.20-0-docs]: https://github.com/tektoncd/pipeline/tree/v1.20.0/docs#tekton-pipelines
 [v1.19-0-docs]: https://github.com/tektoncd/pipeline/tree/v1.19.0/docs#tekton-pipelines
 [v1.18-0-docs]: https://github.com/tektoncd/pipeline/tree/v1.18.0/docs#tekton-pipelines
 [v1.17-1-docs]: https://github.com/tektoncd/pipeline/tree/v1.17.1/docs#tekton-pipelines
@@ -587,6 +595,7 @@ Older releases are EOL and available on [GitHub][tekton-pipeline-releases].
 [v0-38-4-docs]: https://github.com/tektoncd/pipeline/tree/v0.38.4/docs#tekton-pipelines
 [v0-37-5-docs]: https://github.com/tektoncd/pipeline/tree/v0.37.5/docs#tekton-pipelines
 
+[v1.20-0-examples]: https://github.com/tektoncd/pipeline/tree/v1.20.0/examples#examples
 [v1.19-0-examples]: https://github.com/tektoncd/pipeline/tree/v1.19.0/examples#examples
 [v1.18-0-examples]: https://github.com/tektoncd/pipeline/tree/v1.18.0/examples#examples
 [v1.17-1-examples]: https://github.com/tektoncd/pipeline/tree/v1.17.1/examples#examples
