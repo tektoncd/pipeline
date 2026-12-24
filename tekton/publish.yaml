@@ -73,7 +73,7 @@ spec:
   steps:
 
   - name: container-registry-auth
-    image: cgr.dev/chainguard/crane:latest-dev@sha256:2f0e253db49753b6e862dbd9b25717ac00dd1b1d422ee168c05ee99a9a627da8
+    image: cgr.dev/chainguard/crane:latest-dev@sha256:3661768eb50ced74ca2e61514f50fc2c3114160a724fb954e09947a53c456e4f
     script: |
       #!/bin/sh
       set -ex
@@ -92,7 +92,7 @@ spec:
       cp ${DOCKER_CONFIG} /workspace/docker-config.json
 
   - name: create-ko-yaml
-    image: cgr.dev/chainguard/go:latest-dev@sha256:29c3780e29bc8d3f050e98cea6ef45319490c26781fd7796c5661f111546120d
+    image: cgr.dev/chainguard/go:latest-dev@sha256:bacc08c1cdb575bcaf50b99401e6d1dd38dc7f2e164780f42b6dfdd755c292f4
     script: |
       #!/bin/sh
       set -ex
@@ -130,7 +130,7 @@ spec:
       cat /workspace/.ko.yaml
 
   - name: run-ko
-    image: ghcr.io/tektoncd/plumbing/ko@sha256:182e0198ba1aadc369c0bfc1294e6cc70579a24fe9a055d5c0ec91b3d92120c3
+    image: ghcr.io/tektoncd/plumbing/ko@sha256:9be8194a78c70d0f9a17c005d993867c7a148c0c8ad1ba022b0a0f8a87b1878b
     env:
     - name: KO_DOCKER_REPO
       value: $(params.imageRegistry)/$(params.imageRegistryPath)
@@ -201,7 +201,7 @@ spec:
       sed -i -e 's/\(pipeline.tekton.dev\/release\): "devel"/\1: "$(params.versionTag)"/g' -e 's/\(app.kubernetes.io\/version\): "devel"/\1: "$(params.versionTag)"/g' -e 's/\(version\): "devel"/\1: "$(params.versionTag)"/g' ${OUTPUT_RELEASE_DIR}/release.notags.yaml
 
   - name: koparse
-    image: ghcr.io/tektoncd/plumbing/koparse@sha256:beb097b0d7266826459bffd0ae938bab08edc175e5a87f1947def341eed95253
+    image: ghcr.io/tektoncd/plumbing/koparse@sha256:4bd3e0aa23093d5e0f5330dcde489ca9d8b14704e4058ee7b0d3a34904f3c1aa
     script: |
       set -ex
 
@@ -235,7 +235,7 @@ spec:
         ${PRESERVE_IMPORT_PATH} > /workspace/built_images
 
   - name: tag-images
-    image: cgr.dev/chainguard/crane:latest-dev@sha256:2f0e253db49753b6e862dbd9b25717ac00dd1b1d422ee168c05ee99a9a627da8
+    image: cgr.dev/chainguard/crane:latest-dev@sha256:3661768eb50ced74ca2e61514f50fc2c3114160a724fb954e09947a53c456e4f
     script: |
       #!/bin/sh
       set -ex
