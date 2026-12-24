@@ -166,7 +166,7 @@ jobs:
         name: extra-tests-${{ matrix.k8s-version }}-${{ matrix.feature-flags }}-${{ matrix.os }}
         path: ${{ env.ARTIFACTS }}
 
-    - uses: chainguard-dev/actions/kind-diag@66cc166db82dbe7322a81f751e1208ec9ce7d96b # v1.8.5
+    - uses: chainguard-dev/actions/kind-diag@6c11b2df20bd863e112f1e122e2b2e07248e8464 # v1.8.6
       if: ${{ failure() }}
       with:
         artifact-name: extra-tests-${{ matrix.k8s-version }}-${{ matrix.feature-flags }}-${{ matrix.os }}-logs
