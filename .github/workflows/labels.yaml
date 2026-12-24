@@ -19,7 +19,7 @@ jobs:
     name: Check kind labels
     runs-on: ubuntu-latest
     steps:
-      - uses: agilepathway/label-checker@769886eb68aeb0160b80c4b8ab5445cadf0c38c7 # v2.1.22
+      - uses: agilepathway/label-checker@d113fb201dfb5058e1213261e592a05b0d0862a6 # v2.1.46
         with:
           prefix_mode: true
           one_of: "kind/"
