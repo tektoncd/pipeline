@@ -554,6 +554,79 @@ func TestReconcile(t *testing.T) {
 	}
 }
 
+// TestReconcileDoesNotOverwriteResolvedDataWithStaleLister verifies that a
+// reconcile which sees a stale, unresolved ResolutionRequest in the lister does
+// not overwrite data and annotations that a previous reconcile already wrote.
+func TestReconcileDoesNotOverwriteResolvedDataWithStaleLister(t *testing.T) {
+	// GIVEN a ResolutionRequest that is unresolved in the lister
+	rr := &v1beta1.ResolutionRequest{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: "resolution.tekton.dev/v1beta1",
+			Kind:       "ResolutionRequest",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "rr",
+			Namespace:         "foo",
+			CreationTimestamp: metav1.Time{Time: time.Now()},
+			Labels: map[string]string{
+				resolutioncommon.LabelKeyResolverType: framework.LabelValueFakeResolverType,
+			},
+		},
+		Spec: v1beta1.ResolutionRequestSpec{
+			Params: []pipelinev1.Param{{
+				Name:  framework.FakeParamName,
+				Value: *pipelinev1.NewStructuredValues("bar"),
+			}},
+		},
+	}
+	d := test.Data{
+		ResolutionRequests: []*v1beta1.ResolutionRequest{rr},
+		ConfigMaps: []*corev1.ConfigMap{{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "resolver-cache-config",
+				Namespace: system.Namespace(),
+			},
+			Data: map[string]string{},
+		}},
+	}
+	fakeResolver := &framework.FakeResolver{ForParam: map[string]*framework.FakeResolvedResource{
+		"bar": {
+			Content:       `{"apiVersion": "tekton.dev/v1", "kind": "Pipeline"}`,
+			AnnotationMap: map[string]string{"second": "resolution"},
+		},
+	}}
+	ctx, _ := ttesting.SetupFakeContext(t)
+	testAssets, cancel := getResolverFrameworkController(ctx, t, d, fakeResolver, setClockOnReconciler)
+	defer cancel()
+
+	// AND a previous reconcile already wrote data to the API server, which the
+	// lister has not observed yet (the tracker update bypasses the informer)
+	alreadyResolved := rr.DeepCopy()
+	alreadyResolved.Status.Annotations = map[string]string{"first": "resolution"}
+	alreadyResolved.Status.Data = base64.StdEncoding.Strict().EncodeToString(
+		[]byte(`{"apiVersion": "tekton.dev/v1", "kind": "Task"}`),
+	)
+	gvr := v1beta1.SchemeGroupVersion.WithResource("resolutionrequests")
+	if err := testAssets.Clients.ResolutionRequests.Tracker().Update(gvr, alreadyResolved, rr.Namespace); err != nil {
+		t.Fatalf("updating ResolutionRequest in tracker: %v", err)
+	}
+
+	// WHEN
+	if err := testAssets.Controller.Reconciler.Reconcile(testAssets.Ctx, getRequestName(rr)); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// THEN the data and annotations of the first resolution are kept
+	c := testAssets.Clients.ResolutionRequests.ResolutionV1beta1()
+	reconciledRR, err := c.ResolutionRequests(rr.Namespace).Get(testAssets.Ctx, rr.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("getting updated ResolutionRequest: %v", err)
+	}
+	if d := cmp.Diff(alreadyResolved.Status, reconciledRR.Status); d != "" {
+		t.Errorf("ResolutionRequest status was overwritten %s", diff.PrintWantGot(d))
+	}
+}
+
 func TestResolveGoroutineLeak(t *testing.T) {
 	const numRequests = 5
 

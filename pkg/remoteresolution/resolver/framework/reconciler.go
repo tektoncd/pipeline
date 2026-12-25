@@ -263,6 +263,20 @@ func (r *Reconciler) MarkFailed(ctx context.Context, rr *v1beta1.ResolutionReque
 }
 
 func (r *Reconciler) writeResolvedData(ctx context.Context, rr *v1beta1.ResolutionRequest, resource ResolvedResource) error {
+	// The lister can be stale, so rr may still look unresolved although a
+	// previous reconcile already wrote its data. Check the latest version
+	// before patching, so that a repeated resolution does not overwrite
+	// the data and annotations written by the first one.
+	key := fmt.Sprintf("%s/%s", rr.Namespace, rr.Name)
+	latest, err := r.resolutionRequestClientSet.ResolutionV1beta1().ResolutionRequests(rr.Namespace).Get(ctx, rr.Name, metav1.GetOptions{})
+	if err != nil {
+		logging.FromContext(ctx).Warnf("error getting latest version of resolutionrequest %q: %v", key, err)
+		return err
+	}
+	if latest.IsResolved() || latest.IsDone() {
+		return nil
+	}
+
 	encodedData := base64.StdEncoding.Strict().EncodeToString(resource.Data())
 	patchBytes, err := json.Marshal(map[string]statusDataPatch{
 		"status": {
