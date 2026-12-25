@@ -100,7 +100,7 @@ func (c *resolverCache) GetCachedOrResolveFromRemote(
 
 		c.infow("Cache hit", "key", key)
 
-		return c.annotate(cached, resolverType, cacheOperationRetrieve), nil
+		return cached, nil
 	}
 
 	// If cache miss, resolve from remote using singleflight
@@ -110,10 +110,9 @@ func (c *resolverCache) GetCachedOrResolveFromRemote(
 			return nil, err
 		}
 
-		annotated := c.annotate(resolved, resolverType, cacheOperationStore)
-
-		// Store annotated resource with store operation and return annotated resource
-		// to indicate it was stored in cache
+		// annotate once with the cache write time, cache hits keep it
+		timestamp := c.clock.Now().Format(time.RFC3339)
+		annotated := newAnnotatedResource(resolved, resolverType, timestamp)
 
 		effectiveTTL := c.ttl
 		if resolverTTL := getResolverTTL(ctx); resolverTTL > 0 {
@@ -132,12 +131,6 @@ func (c *resolverCache) GetCachedOrResolveFromRemote(
 	}
 
 	return untyped.(resolutionframework.ResolvedResource), nil
-}
-
-func (c *resolverCache) annotate(resolvedResource resolutionframework.ResolvedResource, resolverType, operation string) *annotatedResource {
-	timestamp := c.clock.Now().Format(time.RFC3339)
-	result := newAnnotatedResource(resolvedResource, resolverType, operation, timestamp)
-	return result
 }
 
 func (c *resolverCache) infow(msg string, keysAndValues ...any) {

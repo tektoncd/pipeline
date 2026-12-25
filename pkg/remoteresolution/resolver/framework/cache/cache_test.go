@@ -18,6 +18,7 @@ package cache
 
 import (
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,37 +150,76 @@ func TestCacheTTLExpiration(t *testing.T) {
 	params := []pipelinev1.Param{
 		{Name: resolverType, Value: pipelinev1.ParamValue{Type: pipelinev1.ParamTypeString, StringVal: "registry.io/repo@sha256:abcdef"}},
 	}
+	var calls atomic.Int32
 	resolveFn := func() (resolutionframework.ResolvedResource, error) {
+		calls.Add(1)
 		return &mockResolvedResource{data: []byte("test data")}, nil
 	}
 
 	// WHEN
 	cache := newResolverCacheWithClock(100, ttl, &fc).withLogger(zaptest.NewLogger(t).Sugar())
 	defer cache.Clear()
-	resource, err := cache.GetCachedOrResolveFromRemote(t.Context(), params, resolverType, resolveFn)
+	_, err := cache.GetCachedOrResolveFromRemote(t.Context(), params, resolverType, resolveFn)
 
 	// THEN
 	if err != nil {
 		t.Fatalf("unexpected error %v", err)
 	}
 
-	if resource.Annotations()[cacheOperationKey] != cacheOperationStore {
-		t.Fatalf("expected cache miss and cache operation 'store', got %s", resource.Annotations()[cacheOperationKey])
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected cache miss and 1 resolveFn call, got %d", got)
 	}
 
 	// WHEN
 	fc.Advance(ttl + time.Second)
-	resource, err = cache.GetCachedOrResolveFromRemote(t.Context(), params, resolverType, resolveFn)
+	_, err = cache.GetCachedOrResolveFromRemote(t.Context(), params, resolverType, resolveFn)
 
 	// THEN: Verify entry is no longer in cache after TTL expiration
 	if err != nil {
 		t.Fatalf("unexpected error %v", err)
 	}
 
-	// cacheOperationStore proves this is a fresh resolution, not a cache hit
-	// (a cache hit would produce cacheOperationRetrieve instead)
-	if resource.Annotations()[cacheOperationKey] != cacheOperationStore {
-		t.Fatalf("expected cache miss and cache operation 'store', got %s", resource.Annotations()[cacheOperationKey])
+	// a second resolveFn call proves this is a fresh resolution, not a cache hit
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("expected cache miss after TTL expiration and 2 resolveFn calls, got %d", got)
+	}
+}
+
+func TestCacheHitKeepsCacheWriteTimestamp(t *testing.T) {
+	// GIVEN
+	resolverType := "bundle"
+	fc := fakeClock{time.Now()}
+	writeTimestamp := fc.Now().Format(time.RFC3339)
+	params := []pipelinev1.Param{
+		{Name: resolverType, Value: pipelinev1.ParamValue{Type: pipelinev1.ParamTypeString, StringVal: "registry.io/repo@sha256:abcdef"}},
+	}
+	resolveFn := func() (resolutionframework.ResolvedResource, error) {
+		return &mockResolvedResource{data: []byte("test data")}, nil
+	}
+	cache := newResolverCacheWithClock(100, time.Hour, &fc)
+	defer cache.Clear()
+
+	// WHEN the first resolution writes the cache entry, and two later
+	// resolutions within its TTL are served from the cache
+	_, missErr := cache.GetCachedOrResolveFromRemote(t.Context(), params, resolverType, resolveFn)
+	fc.Advance(time.Minute)
+	firstHit, firstHitErr := cache.GetCachedOrResolveFromRemote(t.Context(), params, resolverType, resolveFn)
+	fc.Advance(time.Minute)
+	secondHit, secondHitErr := cache.GetCachedOrResolveFromRemote(t.Context(), params, resolverType, resolveFn)
+
+	// THEN both cache hits carry the cache write time
+	for _, err := range []error{missErr, firstHitErr, secondHitErr} {
+		if err != nil {
+			t.Fatalf("unexpected error %v", err)
+		}
+	}
+
+	if got := firstHit.Annotations()[cacheTimestampKey]; got != writeTimestamp {
+		t.Errorf("first cache hit: expected cache timestamp to be the cache write time %s, got %s", writeTimestamp, got)
+	}
+
+	if got := secondHit.Annotations()[cacheTimestampKey]; got != writeTimestamp {
+		t.Errorf("second cache hit: expected cache timestamp to be the cache write time %s, got %s", writeTimestamp, got)
 	}
 }
 
@@ -192,7 +232,9 @@ func TestCacheSpecificTTLOverride(t *testing.T) {
 	params := []pipelinev1.Param{
 		{Name: resolverType, Value: pipelinev1.ParamValue{Type: pipelinev1.ParamTypeString, StringVal: "registry.io/repo@sha256:abcdef"}},
 	}
+	var calls atomic.Int32
 	resolveFn := func() (resolutionframework.ResolvedResource, error) {
+		calls.Add(1)
 		return &mockResolvedResource{data: []byte("test data")}, nil
 	}
 	cache := newResolverCacheWithClock(100, globalTTL, &fc)
@@ -210,12 +252,11 @@ func TestCacheSpecificTTLOverride(t *testing.T) {
 	fc.Advance(resolverSpecificTTL + time.Second)
 
 	// THEN: entry should be expired (per-resolver TTL was used, not global)
-	resource, err := cache.GetCachedOrResolveFromRemote(ctx, params, resolverType, resolveFn)
-	if err != nil {
+	if _, err := cache.GetCachedOrResolveFromRemote(ctx, params, resolverType, resolveFn); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if resource.Annotations()[cacheOperationKey] != cacheOperationStore {
-		t.Fatal("Expected cache miss after per-resolver TTL expiration — entry should have expired at 2m, not the global 10m")
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("Expected cache miss after per-resolver TTL expiration, entry should have expired at 2m, not the global 10m. Got %d resolveFn calls, want 2", got)
 	}
 }
 
@@ -319,7 +360,9 @@ func TestGetCachedOrResolveFromRemote(t *testing.T) {
 
 	t.Run("cache miss and resolution success stores then retrieves", func(t *testing.T) {
 		// GIVEN
+		var calls atomic.Int32
 		resolveFn := func() (resolutionframework.ResolvedResource, error) {
+			calls.Add(1)
 			return &mockResolvedResource{data: []byte("test data")}, nil
 		}
 		cache := newResolverCache(100, 1*time.Hour)
@@ -341,22 +384,24 @@ func TestGetCachedOrResolveFromRemote(t *testing.T) {
 		)
 
 		// THEN
+		if calls.Load() != 1 {
+			t.Fatalf("expected resolveFn calls to be 1, got %d", calls.Load())
+		}
+
 		if cachePopulationErr != nil {
 			t.Fatalf("unexpected error: %v", cachePopulationErr)
 		}
 
-		actualCachePopulationOperation := cachePopulationResult.Annotations()[cacheOperationKey]
-		if actualCachePopulationOperation != cacheOperationStore {
-			t.Fatalf("expected %s, got %s", cacheOperationStore, actualCachePopulationOperation)
+		if string(cachePopulationResult.Data()) != "test data" {
+			t.Fatalf("expected test data, got %s", cachePopulationResult.Data())
 		}
 
 		if cacheHitErr != nil {
 			t.Fatalf("unexpected error: %v", cacheHitErr)
 		}
 
-		actualCacheHitOperation := cacheHitResult.Annotations()[cacheOperationKey]
-		if actualCacheHitOperation != cacheOperationRetrieve {
-			t.Fatalf("expected %s, got %s", cacheOperationRetrieve, actualCacheHitOperation)
+		if _, ok := cacheHitResult.Annotations()[cacheAnnotationKey]; !ok {
+			t.Fatal("expected cached=true annotation, got nothing")
 		}
 	})
 
@@ -366,7 +411,9 @@ func TestGetCachedOrResolveFromRemote(t *testing.T) {
 		resolveErrFn := func() (resolutionframework.ResolvedResource, error) {
 			return nil, expectedError
 		}
+		var successCalls atomic.Int32
 		resolveSuccessFn := func() (resolutionframework.ResolvedResource, error) {
+			successCalls.Add(1)
 			return &mockResolvedResource{data: []byte("recovered data")}, nil
 		}
 		cache := newResolverCache(100, 1*time.Hour)
@@ -407,9 +454,8 @@ func TestGetCachedOrResolveFromRemote(t *testing.T) {
 			t.Fatal("expected resolved resource on retry, got nil")
 		}
 
-		actualRetryOperation := retryResult.Annotations()[cacheOperationKey]
-		if actualRetryOperation != cacheOperationStore {
-			t.Fatalf("expected cache operation %s on retry, got %s", cacheOperationStore, actualRetryOperation)
+		if got := successCalls.Load(); got != 1 {
+			t.Fatalf("expected retry to resolve again, got %d resolveFn calls, want 1", got)
 		}
 	})
 

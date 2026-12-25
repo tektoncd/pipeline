@@ -28,14 +28,8 @@ const (
 	cacheTimestampKey = "resolution.tekton.dev/cache-timestamp"
 	// cacheResolverTypeKey is the annotation key for the resolver type that cached it
 	cacheResolverTypeKey = "resolution.tekton.dev/cache-resolver-type"
-	// cacheOperationKey is the annotation key for the cache operation type
-	cacheOperationKey = "resolution.tekton.dev/cache-operation"
 	// cacheValueTrue is the value used for cache annotations
 	cacheValueTrue = "true"
-	// cacheOperationStore is the value for cache store operations
-	cacheOperationStore = "store"
-	// cacheOperationRetrieve is the value for cache retrieve operations
-	cacheOperationRetrieve = "retrieve"
 )
 
 // annotatedResource wraps a ResolvedResource with cache annotations
@@ -47,7 +41,6 @@ type annotatedResource struct {
 func newAnnotatedResource(
 	resource resolutionframework.ResolvedResource,
 	resolverType,
-	operation string,
 	timestamp string,
 ) *annotatedResource {
 	// Create a new map to avoid concurrent map writes when the same resource
@@ -62,7 +55,6 @@ func newAnnotatedResource(
 	annotations[cacheAnnotationKey] = cacheValueTrue
 	annotations[cacheTimestampKey] = timestamp
 	annotations[cacheResolverTypeKey] = resolverType
-	annotations[cacheOperationKey] = operation
 
 	return &annotatedResource{
 		resource:    resource,
