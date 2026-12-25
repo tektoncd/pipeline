@@ -289,6 +289,10 @@ Tests are run in a new random namespace prefixed with the word `arendelle-`.
 Unless you set the `TEST_KEEP_NAMESPACES` environment variable they will get
 automatically cleaned up after running the test.
 
+When a test fails, its objects and pod logs are dumped to the test output. Set
+the `TEST_NO_DUMP` environment variable to skip the dump, for example to keep
+local runs readable.
+
 ### Running specific test cases
 
 To run all the test cases with their names starting with the same letters, e.g.

@@ -21,6 +21,7 @@ package test
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -936,7 +937,11 @@ func assertAnnotationsMatch(t *testing.T, expectedAnnotations, actualAnnotations
 	t.Helper()
 	for key, expectedVal := range expectedAnnotations {
 		if actualVal := actualAnnotations[key]; actualVal != expectedVal {
-			t.Errorf("Expected annotations containing %s=%s but annotations were %v", key, expectedVal, actualAnnotations)
+			actualAsJSON, err := json.MarshalIndent(actualAnnotations, "", "  ")
+			if err != nil {
+				t.Fatalf("Failed to marshal annotations %v: %v", actualAnnotations, err)
+			}
+			t.Errorf("Expected annotations containing %s=%s but annotations were %s", key, expectedVal, actualAsJSON)
 		}
 	}
 }
