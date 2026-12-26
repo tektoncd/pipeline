@@ -31,7 +31,7 @@ installation.
     - [Verify the transparency logs using `rekor-cli`](#verify-the-transparency-logs-using-rekor-cli)
   - [Verify Tekton Resources](#verify-tekton-resources)
   - [Pipelinerun with Affinity Assistant](#pipelineruns-with-affinity-assistant)
-  - [TaskRuns with `imagePullBackOff` Timeout](#taskruns-with-imagepullbackoff-timeout)
+  - [TaskRuns with `ImagePullBackOff` Timeout](#taskruns-with-imagepullbackoff-timeout)
   - [TaskRuns with `CreateContainerError` Timeout](#taskruns-with-createcontainererror-timeout)
   - [Disabling Inline Spec in TaskRun and PipelineRun](#disabling-inline-spec-in-taskrun-and-pipelinerun)
   - [Exponential Backoff for TaskRun and CustomRun Creation](#exponential-backoff-for-taskrun-and-customrun-creation)
@@ -863,16 +863,22 @@ please take a look at [Trusted Resources](./trusted-resources.md).
 The cluster operators can review the [guidelines](developers/affinity-assistant.md) to `cordon` a node in the cluster
 with the tekton controller and the affinity assistant is enabled.
 
-## TaskRuns with `imagePullBackOff` Timeout
+## TaskRuns with `ImagePullBackOff` Timeout
 
-Tekton pipelines has adopted a fail fast strategy with a taskRun failing with `TaskRunImagePullFailed` in case of an
-`imagePullBackOff`. This can be limited in some cases, and it generally depends on the infrastructure. To allow the
-cluster operators to decide whether to wait in case of an `imagePullBackOff`, a setting is available to configure
-the wait time such that the controller will wait for the specified duration before declaring a failure.
-For example, with the following `config-defaults`, the controller does not mark the taskRun as failure for 5 minutes since
-the pod is scheduled in case the image pull fails with `imagePullBackOff`. The `default-imagepullbackoff-timeout` is
-of type `time.Duration` and can be set to a duration such as "1m", "5m", "10s", "1h", etc.
-See issue https://github.com/tektoncd/pipeline/issues/5987 for more details.
+By default, `default-imagepullbackoff-timeout` is `0`. When the controller sees a container waiting with the
+`ImagePullBackOff` reason, it immediately fails the TaskRun with `TaskRunImagePullFailed`.
+
+In a high-availability or high-concurrency deployment, many Pods can start on the same node at once. If Pod events
+show transient errors such as `pull QPS exceeded`, consider setting a non-zero timeout to give the kubelet time to
+retry. Choose a Go duration such as `30s` or `5m` that covers typical bursts. A longer timeout also delays reporting
+persistent failures, such as a missing image tag.
+
+The following example sets a five-minute window. The controller checks the last transition times of the Pod's
+`Initialized` and `PodReadyToStartContainers` conditions. It defers the failure while either transition is less
+than five minutes old. The window does not restart with each pull attempt.
+
+See [Kubernetes image pull backoff](https://kubernetes.io/docs/concepts/containers/images/#imagepullbackoff) and
+[Tekton issue #5987](https://github.com/tektoncd/pipeline/issues/5987) for more details.
 
 ```yaml
 apiVersion: v1
