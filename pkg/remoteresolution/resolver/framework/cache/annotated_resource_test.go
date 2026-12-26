@@ -53,7 +53,7 @@ func TestNewAnnotatedResource(t *testing.T) {
 	resolverType := "bundles"
 
 	// WHEN
-	annotated := newAnnotatedResource(mockResource, resolverType, cacheOperationStore, expectedTimestamp)
+	annotated := newAnnotatedResource(mockResource, resolverType, expectedTimestamp)
 
 	// THEN
 	if string(annotated.Data()) != "test data" {
@@ -75,10 +75,6 @@ func TestNewAnnotatedResource(t *testing.T) {
 
 	if _, err := time.Parse(time.RFC3339, annotations[cacheTimestampKey]); err != nil {
 		t.Errorf("Expected valid RFC3339 timestamp, got error: %v", err)
-	}
-
-	if annotations[cacheOperationKey] != cacheOperationStore {
-		t.Errorf("Expected cache operation '%s', got '%s'", cacheOperationStore, annotations[cacheOperationKey])
 	}
 
 	if annotations["existing-key"] != "existing-value" {
