@@ -223,3 +223,20 @@ func TestRealRunnerCancel(t *testing.T) {
 		}
 	}
 }
+
+// TestRealRunnerTimeoutWithStdoutPath checks that a step timeout is enforced even
+// when stdout is also written to a file and the script's child is still running.
+func TestRealRunnerTimeoutWithStdoutPath(t *testing.T) {
+	rr := realRunner{stdoutPath: filepath.Join(t.TempDir(), "stdout")}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := rr.Run(ctx, "sh", "-c", "sleep 20")
+	if !errors.Is(err, entrypoint.ErrContextDeadlineExceeded) {
+		t.Fatalf("unexpected error received: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("step timeout was not enforced, Run returned after %v", elapsed)
+	}
+}
