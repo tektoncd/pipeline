@@ -17,6 +17,7 @@ limitations under the License.
 package pod
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -31,6 +32,7 @@ import (
 	"github.com/tektoncd/pipeline/pkg/result"
 	"github.com/tektoncd/pipeline/test/diff"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
 	"knative.dev/pkg/apis"
@@ -4820,14 +4822,18 @@ func Test_getFailureMessage_consistent_with_reason(t *testing.T) {
 }
 
 func TestExtractStartedAtTimeFromResults(t *testing.T) {
-	t.Run("present", func(t *testing.T) {
-		results := []result.RunResult{{Key: "StartedAt", Value: "2026-01-02T15:04:05.000Z"}}
+	t.Run("present truncates milliseconds to second precision", func(t *testing.T) {
+		results := []result.RunResult{{Key: "StartedAt", Value: "2026-01-02T15:04:05.452Z"}}
 		got, err := extractStartedAtTimeFromResults(results)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		if got == nil {
 			t.Fatal("expected a time, got nil")
+		}
+		want := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
+		if !got.UTC().Equal(want) {
+			t.Fatalf("got %v, want %v", got.UTC(), want)
 		}
 	})
 	t.Run("missing returns ErrResultNotFound", func(t *testing.T) {
@@ -4866,4 +4872,126 @@ func TestExtractExitCodeFromResults(t *testing.T) {
 			t.Fatalf("expected a parse error distinct from ErrResultNotFound, got %v", err)
 		}
 	})
+}
+
+func TestMakeTaskRunStatusStartedAtRoundTripIdempotency(t *testing.T) {
+	logger, _ := logging.NewLogger("", "status")
+	kubeclient := fakek8s.NewSimpleClientset()
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: "foo"},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{
+				{Name: "step-1"},
+				{Name: "step-2"},
+			},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name:    "step-1",
+					ImageID: "image-id-1",
+					State: corev1.ContainerState{
+						Terminated: &corev1.ContainerStateTerminated{
+							Message:    `[{"key":"StartedAt","value":"2023-11-26T19:53:29.452Z","type":3}]`,
+							ExitCode:   0,
+							Reason:     "Completed",
+							FinishedAt: metav1.NewTime(time.Date(2023, 11, 26, 19, 53, 35, 0, time.UTC)),
+						},
+					},
+				},
+				{
+					Name:    "step-2",
+					ImageID: "image-id-2",
+					State: corev1.ContainerState{
+						Running: &corev1.ContainerStateRunning{
+							StartedAt: metav1.NewTime(time.Date(2023, 11, 26, 19, 53, 35, 0, time.UTC)),
+						},
+					},
+				},
+			},
+		},
+	}
+
+	tr := v1.TaskRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "run", Namespace: "foo"},
+		Status: v1.TaskRunStatus{
+			TaskRunStatusFields: v1.TaskRunStatusFields{
+				StartTime: &metav1.Time{Time: time.Date(2023, 11, 26, 19, 53, 28, 0, time.UTC)},
+			},
+		},
+	}
+
+	trs1, err := MakeTaskRunStatus(t.Context(), logger, tr, pod, kubeclient, &v1.TaskSpec{})
+	if err != nil {
+		t.Fatalf("first MakeTaskRunStatus: %v", err)
+	}
+	wantStartedAt := time.Date(2023, 11, 26, 19, 53, 29, 0, time.UTC)
+	if got := trs1.Steps[0].Terminated.StartedAt.UTC(); !got.Equal(wantStartedAt) {
+		t.Fatalf("StartedAt = %v, want %v (second precision)", got, wantStartedAt)
+	}
+
+	// Simulate Kubernetes API server JSON round-trip (metav1.Time serializes to RFC3339 seconds).
+	raw, err := json.Marshal(trs1)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	var persisted v1.TaskRunStatus
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+
+	trAfterRoundTrip := tr
+	trAfterRoundTrip.Status = persisted
+	trs2, err := MakeTaskRunStatus(t.Context(), logger, trAfterRoundTrip, pod, kubeclient, &v1.TaskSpec{})
+	if err != nil {
+		t.Fatalf("second MakeTaskRunStatus: %v", err)
+	}
+
+	if !equality.Semantic.DeepEqual(persisted, trs2) {
+		t.Errorf("MakeTaskRunStatus is not idempotent after JSON round-trip (causes spurious UpdateStatus calls):\n%s", diff.PrintWantGot(cmp.Diff(persisted, trs2)))
+	}
+}
+
+func TestUpdateCompletedTaskRunStatusPreservesCompletionTime(t *testing.T) {
+	logger, _ := logging.NewLogger("", "status")
+	kubeclient := fakek8s.NewSimpleClientset()
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: "foo"},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "step-1"}}},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodSucceeded,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: "step-1",
+				State: corev1.ContainerState{
+					Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"},
+				},
+			}},
+		},
+	}
+
+	tr := v1.TaskRun{ObjectMeta: metav1.ObjectMeta{Name: "run", Namespace: "foo"}}
+	trs1, err := MakeTaskRunStatus(t.Context(), logger, tr, pod, kubeclient, &v1.TaskSpec{})
+	if err != nil {
+		t.Fatalf("first MakeTaskRunStatus: %v", err)
+	}
+	if trs1.CompletionTime.IsZero() {
+		t.Fatal("expected CompletionTime to be populated")
+	}
+	if trs1.CompletionTime.Time.Nanosecond() != 0 {
+		t.Errorf("expected second-level CompletionTime, got %v", trs1.CompletionTime.Time)
+	}
+
+	existingTime := metav1.NewTime(time.Date(2023, 11, 26, 19, 55, 0, 0, time.UTC))
+	trWithCompletion := tr
+	trWithCompletion.Status.CompletionTime = &existingTime
+	trs2, err := MakeTaskRunStatus(t.Context(), logger, trWithCompletion, pod, kubeclient, &v1.TaskSpec{})
+	if err != nil {
+		t.Fatalf("second MakeTaskRunStatus: %v", err)
+	}
+	if !trs2.CompletionTime.Equal(&existingTime) {
+		t.Errorf("CompletionTime was overwritten: got %v, want %v", trs2.CompletionTime, &existingTime)
+	}
 }

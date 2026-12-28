@@ -538,7 +538,11 @@ func extractStartedAtTimeFromResults(results []result.RunResult) (*metav1.Time, 
 			if err != nil {
 				return nil, fmt.Errorf("could not parse time value %q in StartedAt field: %w", result.Value, err)
 			}
-			startedAt := metav1.NewTime(t)
+			// metav1.Time serializes to JSON with RFC3339 (second-level) precision,
+			// while equality.Semantic compares metav1.Time at nanosecond precision.
+			// Truncating to seconds keeps MakeTaskRunStatus idempotent across JSON
+			// round-trips so unchanged TaskRuns do not trigger spurious UpdateStatus calls.
+			startedAt := metav1.NewTime(t.Truncate(time.Second))
 			return &startedAt, nil
 		}
 	}
@@ -595,7 +599,9 @@ func updateCompletedTaskRunStatus(logger *zap.SugaredLogger, trs *v1.TaskRunStat
 	}
 
 	// update tr completed time
-	trs.CompletionTime = &metav1.Time{Time: time.Now()}
+	if trs.CompletionTime.IsZero() {
+		trs.CompletionTime = &metav1.Time{Time: time.Now().Truncate(time.Second)}
+	}
 }
 
 func updateIncompleteTaskRunStatus(ctx context.Context, trs *v1.TaskRunStatus, pod *corev1.Pod, kubeclient kubernetes.Interface) {
