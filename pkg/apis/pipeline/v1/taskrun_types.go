@@ -406,7 +406,7 @@ func (trs *TaskRunStatus) GetCondition(t apis.ConditionType) *apis.Condition {
 func (trs *TaskRunStatus) InitializeConditions() {
 	started := false
 	if trs.StartTime.IsZero() {
-		trs.StartTime = &metav1.Time{Time: time.Now()}
+		trs.StartTime = &metav1.Time{Time: time.Now().Truncate(time.Second)}
 		started = true
 	}
 	conditionManager := taskRunCondSet.Manage(trs)
