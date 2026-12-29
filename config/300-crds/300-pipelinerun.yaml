@@ -2226,6 +2226,23 @@ spec:
                       pipelineTaskName:
                         description: PipelineTaskName
                         type: string
+                      results:
+                        description: Results of the TaskRun this reference points at.
+                        type: array
+                        items:
+                          description: TaskRunResult
+                          type: object
+                          required:
+                          - name
+                          - value
+                          properties:
+                            name:
+                              type: string
+                            type:
+                              type: string
+                            value:
+                              x-kubernetes-preserve-unknown-fields: true
+                        x-kubernetes-list-type: atomic
                       whenExpressions:
                         description: WhenExpressions
                         type: array
@@ -5639,6 +5656,23 @@ spec:
                       pipelineTaskName:
                         description: PipelineTaskName is the name of the PipelineTask this is referencing.
                         type: string
+                      results:
+                        description: Results of the TaskRun this reference points at.
+                        type: array
+                        items:
+                          description: TaskRunResult
+                          type: object
+                          required:
+                          - name
+                          - value
+                          properties:
+                            name:
+                              type: string
+                            type:
+                              type: string
+                            value:
+                              x-kubernetes-preserve-unknown-fields: true
+                        x-kubernetes-list-type: atomic
                       whenExpressions:
                         description: WhenExpressions is the list of checks guarding the execution of the PipelineTask
                         type: array

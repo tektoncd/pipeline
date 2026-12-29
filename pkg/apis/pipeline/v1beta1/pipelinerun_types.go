@@ -458,6 +458,11 @@ type ChildStatusReference struct {
 	// +optional
 	// +listType=atomic
 	WhenExpressions []WhenExpression `json:"whenExpressions,omitempty"`
+
+	// Results are the results of the TaskRun this reference points at.
+	// +optional
+	// +listType=atomic
+	Results []TaskRunResult `json:"results,omitempty"`
 }
 
 // PipelineRunStatusFields holds the fields of PipelineRunStatus' status.

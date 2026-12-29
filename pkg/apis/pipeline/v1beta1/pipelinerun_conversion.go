@@ -342,6 +342,11 @@ func (csr ChildStatusReference) convertTo(ctx context.Context, sink *v1.ChildSta
 		we.convertTo(ctx, &new)
 		sink.WhenExpressions = append(sink.WhenExpressions, new)
 	}
+	for _, r := range csr.Results {
+		new := v1.TaskRunResult{}
+		r.convertTo(ctx, &new)
+		sink.Results = append(sink.Results, new)
+	}
 }
 
 func (csr *ChildStatusReference) convertFrom(ctx context.Context, source v1.ChildStatusReference) {
@@ -354,6 +359,11 @@ func (csr *ChildStatusReference) convertFrom(ctx context.Context, source v1.Chil
 		new := WhenExpression{}
 		new.convertFrom(ctx, we)
 		csr.WhenExpressions = append(csr.WhenExpressions, new)
+	}
+	for _, r := range source.Results {
+		new := TaskRunResult{}
+		new.convertFrom(ctx, r)
+		csr.Results = append(csr.Results, new)
 	}
 }
 
