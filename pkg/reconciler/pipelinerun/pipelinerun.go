@@ -596,6 +596,7 @@ func (c *Reconciler) reconcile(ctx context.Context, pr *v1.PipelineRun, getPipel
 		return controller.NewRequeueAfter(remoteResolutionRequeueAfter)
 	case errors.Is(err, apiserver.ErrReferencedObjectValidationFailed), errors.Is(err, apiserver.ErrCouldntValidateObjectPermanent):
 		logger.Errorf("Failed dryRunValidation for PipelineRun %s: %v", pr.Name, err)
+		ensureFallbackPipelineLabel(pr)
 		pr.Status.MarkFailed(v1.PipelineRunReasonFailedValidation.String(),
 			"Failed dryRunValidation for PipelineRun %s: %s",
 			pr.Name, pipelineErrors.WrapUserError(err))
@@ -604,6 +605,7 @@ func (c *Reconciler) reconcile(ctx context.Context, pr *v1.PipelineRun, getPipel
 		return err
 	case err != nil:
 		logger.Errorf("Failed to determine Pipeline spec to use for pipelinerun %s: %v", pr.Name, err)
+		ensureFallbackPipelineLabel(pr)
 		pr.Status.MarkFailed(v1.PipelineRunReasonCouldntGetPipeline.String(),
 			"Error retrieving pipeline for pipelinerun %s/%s: %s",
 			pr.Namespace, pr.Name, err)
@@ -1865,8 +1867,6 @@ func propagatePipelineNameLabelToPipelineRun(pr *v1.PipelineRun) error {
 			pr.ObjectMeta.Labels[pipeline.PipelineLabelKey] = pr.Name
 		}
 	case pr.Spec.PipelineRef != nil && pr.Spec.PipelineRef.Resolver != "":
-		pr.ObjectMeta.Labels[pipeline.PipelineLabelKey] = pr.Name
-
 		// https://tekton.dev/docs/pipelines/cluster-resolver/#pipeline-resolution
 		var kind, name string
 		for _, param := range pr.Spec.PipelineRef.Params {
@@ -1877,13 +1877,31 @@ func propagatePipelineNameLabelToPipelineRun(pr *v1.PipelineRun) error {
 				name = param.Value.StringVal
 			}
 		}
-		if kind == "pipeline" {
+		if kind == "pipeline" && name != "" {
 			pr.ObjectMeta.Labels[pipeline.PipelineLabelKey] = name
+		} else if pr.IsPending() || pr.IsCancelled() {
+			// Defer setting tekton.dev/pipeline for other remote-resolver PipelineRuns
+			// until storePipelineSpecAndMergeMeta receives the resolved Pipeline metadata,
+			// avoiding a redundant metadata Update (and self-inflicted UpdateStatus 409 retry)
+			// while ResolvingPipelineRef. Only fall back to pr.Name when exiting before
+			// resolution (Pending/Cancelled).
+			pr.ObjectMeta.Labels[pipeline.PipelineLabelKey] = pr.Name
 		}
 	default:
 		return fmt.Errorf("pipelineRun %s not providing PipelineRef or PipelineSpec", pr.Name)
 	}
 	return nil
+}
+
+// ensureFallbackPipelineLabel sets tekton.dev/pipeline to pr.Name if still unset
+// (e.g. when remote pipeline resolution fails permanently before storePipelineSpecAndMergeMeta runs).
+func ensureFallbackPipelineLabel(pr *v1.PipelineRun) {
+	if pr.ObjectMeta.Labels == nil {
+		pr.ObjectMeta.Labels = make(map[string]string)
+	}
+	if pr.ObjectMeta.Labels[pipeline.PipelineLabelKey] == "" {
+		pr.ObjectMeta.Labels[pipeline.PipelineLabelKey] = pr.Name
+	}
 }
 
 func createChildResourceLabels(pr *v1.PipelineRun, pipelineTaskName string, includePipelineRunLabels bool) map[string]string {
@@ -2015,6 +2033,8 @@ func storePipelineSpecAndMergeMeta(ctx context.Context, pr *v1.PipelineRun, ps *
 		// has already assigned the correct label from GenerateName.
 		if len(meta.Name) > 0 && (pr.ObjectMeta.Labels[pipeline.PipelineLabelKey] == "" || meta.GenerateName == "") {
 			pr.ObjectMeta.Labels[pipeline.PipelineLabelKey] = meta.Name
+		} else if pr.ObjectMeta.Labels[pipeline.PipelineLabelKey] == "" {
+			pr.ObjectMeta.Labels[pipeline.PipelineLabelKey] = pr.Name
 		}
 
 		// Propagate annotations from Pipeline to PipelineRun. PipelineRun annotations take precedences over Pipeline.

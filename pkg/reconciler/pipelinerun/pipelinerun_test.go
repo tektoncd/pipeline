@@ -19585,6 +19585,55 @@ func TestPropagatePipelineNameLabelToPipelineRun_AnonymousPipeline(t *testing.T)
 			},
 			wantLabel: "the-pipeline",
 		},
+		{
+			name: "remote resolver defers setting pipeline label while resolving",
+			pr: &v1.PipelineRun{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "my-resolver-pr",
+				},
+				Spec: v1.PipelineRunSpec{
+					PipelineRef: &v1.PipelineRef{
+						ResolverRef: v1.ResolverRef{Resolver: "git"},
+					},
+				},
+			},
+			wantLabel: "",
+		},
+		{
+			name: "remote resolver falls back to pipelinerun name when pending",
+			pr: &v1.PipelineRun{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "my-pending-resolver-pr",
+				},
+				Spec: v1.PipelineRunSpec{
+					Status: v1.PipelineRunSpecStatusPending,
+					PipelineRef: &v1.PipelineRef{
+						ResolverRef: v1.ResolverRef{Resolver: "git"},
+					},
+				},
+			},
+			wantLabel: "my-pending-resolver-pr",
+		},
+		{
+			name: "cluster resolver with kind=pipeline sets pipeline name immediately",
+			pr: &v1.PipelineRun{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "my-cluster-resolver-pr",
+				},
+				Spec: v1.PipelineRunSpec{
+					PipelineRef: &v1.PipelineRef{
+						ResolverRef: v1.ResolverRef{
+							Resolver: "cluster",
+							Params: v1.Params{
+								{Name: "kind", Value: *v1.NewStructuredValues("pipeline")},
+								{Name: "name", Value: *v1.NewStructuredValues("shared-pipeline")},
+							},
+						},
+					},
+				},
+			},
+			wantLabel: "shared-pipeline",
+		},
 	}
 
 	for _, tc := range tcs {
@@ -19598,6 +19647,179 @@ func TestPropagatePipelineNameLabelToPipelineRun_AnonymousPipeline(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestReconcileWithResolver_DefersPipelineLabelUntilResolved(t *testing.T) {
+	countRootUpdates := func(actions []ktesting.Action) int {
+		n := 0
+		for _, a := range actions {
+			if a.GetResource().Resource == "pipelineruns" && a.GetSubresource() == "" && a.GetVerb() == "update" {
+				n++
+			}
+		}
+		return n
+	}
+
+	tcs := []struct {
+		name         string
+		pipelineYAML string
+		wantLabel    string
+	}{
+		{
+			name: "resolved pipeline with metadata.name writes label once",
+			pipelineYAML: `
+kind: Pipeline
+apiVersion: tekton.dev/v1
+metadata:
+  name: resolved-pipeline
+  labels:
+    from-pipeline: "true"
+spec:
+  tasks:
+  - name: task1
+    taskSpec:
+      steps:
+      - name: step1
+        image: ubuntu
+        script: echo hi
+`,
+			wantLabel: "resolved-pipeline",
+		},
+		{
+			name: "resolved pipeline without metadata.name falls back to pipelinerun name",
+			pipelineYAML: `
+kind: Pipeline
+apiVersion: tekton.dev/v1
+metadata:
+  labels:
+    from-pipeline: "true"
+spec:
+  tasks:
+  - name: task1
+    taskSpec:
+      steps:
+      - name: step1
+        image: ubuntu
+        script: echo hi
+`,
+			wantLabel: "pr-resolver",
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := parse.MustParseV1PipelineRun(t, `
+metadata:
+  name: pr-resolver
+  namespace: default
+spec:
+  pipelineRef:
+    resolver: foobar
+  taskRunTemplate:
+    serviceAccountName: default
+`)
+			prt := newPipelineRunTest(t, test.Data{
+				PipelineRuns: []*v1.PipelineRun{pr},
+			})
+			defer prt.Cancel()
+
+			// Reconcile 1 (ResolvingPipelineRef): must not perform a metadata Update.
+			prt.TestAssets.Clients.Pipeline.ClearActions()
+			reconcileErr := prt.TestAssets.Controller.Reconciler.Reconcile(prt.TestAssets.Ctx, pr.Namespace+"/"+pr.Name)
+			if ok, _ := controller.IsRequeueKey(reconcileErr); !ok {
+				t.Fatalf("expected requeue while resolving, got: %v", reconcileErr)
+			}
+			if got := countRootUpdates(prt.TestAssets.Clients.Pipeline.Actions()); got != 0 {
+				t.Errorf("reconcile 1 root Update count = %d, want 0", got)
+			}
+			got1, err := prt.TestAssets.Clients.Pipeline.TektonV1().PipelineRuns(pr.Namespace).Get(prt.TestAssets.Ctx, pr.Name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("getting PipelineRun after reconcile 1: %v", err)
+			}
+			if _, exists := got1.Labels[pipeline.PipelineLabelKey]; exists {
+				t.Errorf("expected %q label to be deferred while resolving, got %q", pipeline.PipelineLabelKey, got1.Labels[pipeline.PipelineLabelKey])
+			}
+
+			// Mark ResolutionRequest succeeded.
+			rrClient := prt.TestAssets.Clients.ResolutionRequests.ResolutionV1beta1().ResolutionRequests(pr.Namespace)
+			rrList, err := rrClient.List(prt.TestAssets.Ctx, metav1.ListOptions{})
+			if err != nil || len(rrList.Items) != 1 {
+				t.Fatalf("expected 1 ResolutionRequest, got %d (err=%v)", len(rrList.Items), err)
+			}
+			rr := &rrList.Items[0]
+			rr.Status.Data = base64.StdEncoding.Strict().EncodeToString([]byte(tc.pipelineYAML))
+			rr.Status.MarkSucceeded()
+			if _, err := rrClient.UpdateStatus(prt.TestAssets.Ctx, rr, metav1.UpdateOptions{}); err != nil {
+				t.Fatalf("updating ResolutionRequest status: %v", err)
+			}
+
+			// Reconcile 2 (resolved): exactly 1 metadata Update sets the final pipeline label.
+			prt.TestAssets.Clients.Pipeline.ClearActions()
+			got2, clients := prt.reconcileRun(pr.Namespace, pr.Name, nil, false)
+			th.CheckPipelineRunConditionStatusAndReason(t, got2.Status, corev1.ConditionUnknown, v1.PipelineRunReasonRunning.String())
+			if got := countRootUpdates(clients.Pipeline.Actions()); got != 1 {
+				t.Errorf("reconcile 2 root Update count = %d, want 1", got)
+			}
+			if got2.Labels[pipeline.PipelineLabelKey] != tc.wantLabel {
+				t.Errorf("reconcile 2 pipeline label = %q, want %q", got2.Labels[pipeline.PipelineLabelKey], tc.wantLabel)
+			}
+			if got2.Labels["from-pipeline"] != "true" {
+				t.Errorf("reconcile 2 propagated label from-pipeline = %q, want %q", got2.Labels["from-pipeline"], "true")
+			}
+
+			// Reconcile 3 (steady running): 0 root Updates, label remains unchanged.
+			prt.TestAssets.Clients.Pipeline.ClearActions()
+			got3, clients := prt.reconcileRun(pr.Namespace, pr.Name, nil, false)
+			if got := countRootUpdates(clients.Pipeline.Actions()); got != 0 {
+				t.Errorf("reconcile 3 root Update count = %d, want 0", got)
+			}
+			if got3.Labels[pipeline.PipelineLabelKey] != tc.wantLabel {
+				t.Errorf("reconcile 3 pipeline label = %q, want %q", got3.Labels[pipeline.PipelineLabelKey], tc.wantLabel)
+			}
+		})
+	}
+
+	t.Run("failed remote resolution sets fallback pipeline label", func(t *testing.T) {
+		pr := parse.MustParseV1PipelineRun(t, `
+metadata:
+  name: pr-resolver-fail
+  namespace: default
+spec:
+  pipelineRef:
+    resolver: does-not-exist
+  taskRunTemplate:
+    serviceAccountName: default
+`)
+		prt := newPipelineRunTest(t, test.Data{
+			PipelineRuns: []*v1.PipelineRun{pr},
+		})
+		defer prt.Cancel()
+
+		// Reconcile 1: creates ResolutionRequest without root Update.
+		prt.TestAssets.Clients.Pipeline.ClearActions()
+		_ = prt.TestAssets.Controller.Reconciler.Reconcile(prt.TestAssets.Ctx, pr.Namespace+"/"+pr.Name)
+		if got := countRootUpdates(prt.TestAssets.Clients.Pipeline.Actions()); got != 0 {
+			t.Errorf("reconcile 1 root Update count = %d, want 0", got)
+		}
+
+		rrClient := prt.TestAssets.Clients.ResolutionRequests.ResolutionV1beta1().ResolutionRequests(pr.Namespace)
+		rrList, err := rrClient.List(prt.TestAssets.Ctx, metav1.ListOptions{})
+		if err != nil || len(rrList.Items) != 1 {
+			t.Fatalf("expected 1 ResolutionRequest, got %d (err=%v)", len(rrList.Items), err)
+		}
+		rr := &rrList.Items[0]
+		rr.Status.MarkFailed(resolutioncommon.ReasonResolutionTimedOut, "timed out")
+		if _, err := rrClient.UpdateStatus(prt.TestAssets.Ctx, rr, metav1.UpdateOptions{}); err != nil {
+			t.Fatalf("updating ResolutionRequest status: %v", err)
+		}
+
+		// Reconcile 2: fails permanently and records fallback tekton.dev/pipeline = pr.Name.
+		got, _ := prt.reconcileRun(pr.Namespace, pr.Name, nil, true)
+		th.CheckPipelineRunConditionStatusAndReason(t, got.Status, corev1.ConditionFalse, v1.PipelineRunReasonCouldntGetPipeline.String())
+		if got.Labels[pipeline.PipelineLabelKey] != pr.Name {
+			t.Errorf("failed resolver pipeline label = %q, want %q", got.Labels[pipeline.PipelineLabelKey], pr.Name)
+		}
+	})
 }
 
 func TestMemberOfLookup(t *testing.T) {
