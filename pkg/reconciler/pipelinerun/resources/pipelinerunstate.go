@@ -396,6 +396,7 @@ func (t *ResolvedPipelineTask) getChildRefForTaskRun(taskRun *v1.TaskRun) v1.Chi
 		Name:             taskRun.Name,
 		PipelineTaskName: t.PipelineTask.Name,
 		WhenExpressions:  t.PipelineTask.When,
+		Results:          taskRun.Status.Results,
 	}
 	return t.getDisplayName(nil, nil, taskRun, c)
 }

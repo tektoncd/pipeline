@@ -140,6 +140,13 @@ func (in *ChildStatusReference) DeepCopyInto(out *ChildStatusReference) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.Results != nil {
+		in, out := &in.Results, &out.Results
+		*out = make([]TaskRunResult, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
 	return
 }
 
