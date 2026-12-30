@@ -497,7 +497,7 @@ github.com/goccy/go-yaml/token
 # github.com/goccy/kpoward v0.1.0
 ## explicit; go 1.17
 github.com/goccy/kpoward
-# github.com/golang-jwt/jwt/v5 v5.3.1
+# github.com/golang-jwt/jwt/v5 v5.4.0
 ## explicit; go 1.21
 github.com/golang-jwt/jwt/v5
 # github.com/google/cel-go v0.31.0
@@ -755,7 +755,7 @@ github.com/prometheus/client_golang/prometheus/promhttp/internal
 # github.com/prometheus/client_model v0.6.3
 ## explicit; go 1.23
 github.com/prometheus/client_model/go
-# github.com/prometheus/common v0.74.0
+# github.com/prometheus/common v0.75.0
 ## explicit; go 1.26.0
 github.com/prometheus/common/expfmt
 github.com/prometheus/common/model
@@ -1070,7 +1070,7 @@ golang.org/x/exp/slices
 golang.org/x/mod/internal/lazyregexp
 golang.org/x/mod/module
 golang.org/x/mod/semver
-# golang.org/x/net v0.64.0
+# golang.org/x/net v0.65.0
 ## explicit; go 1.26.0
 golang.org/x/net/context/ctxhttp
 golang.org/x/net/http/httpguts
