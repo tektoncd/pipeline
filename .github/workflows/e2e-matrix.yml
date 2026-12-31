@@ -120,7 +120,7 @@ jobs:
         name: ${{ matrix.k8s-version }}-${{ matrix.feature-flags }}-${{ matrix.os }}
         path: ${{ env.ARTIFACTS }}
 
-    - uses: chainguard-dev/actions/kind-diag@66cc166db82dbe7322a81f751e1208ec9ce7d96b # v1.8.5
+    - uses: chainguard-dev/actions/kind-diag@eb10cf748eddaeeef43f501a721d60a34ab90e1a # v1.8.7
       if: ${{ failure() }}
       with:
         artifact-name: ${{ matrix.k8s-version }}-${{ matrix.feature-flags }}-${{ matrix.os }}-logs
