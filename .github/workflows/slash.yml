@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - name: route-land
-      uses: peter-evans/slash-command-dispatch@9bdcd7914ec1b75590b790b844aa3b8eee7c683a # v5.0.2
+      uses: peter-evans/slash-command-dispatch@ad5895abeb40d2d987cb86ec89aecdb9aa68ade6 # v5.0.4
       with:
         token: ${{ secrets.CHATOPS_TOKEN }}
         config: >
