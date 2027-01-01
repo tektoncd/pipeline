@@ -27,6 +27,15 @@ import (
 	"github.com/tektoncd/pipeline/test/diff"
 )
 
+func TestParseExpressionArrayIndexOverflow(t *testing.T) {
+	if _, err := resultref.ParseStepExpression("steps.s.results.arr[999999999999999999999999999]"); err == nil {
+		t.Error("expected error for overflowing step result array index")
+	}
+	if _, err := resultref.ParseTaskExpression("tasks.t.results.arr[999999999999999999999999999]"); err == nil {
+		t.Error("expected error for overflowing task result array index")
+	}
+}
+
 func TestParseStepExpression(t *testing.T) {
 	idx := 1000
 	for _, tt := range []struct {

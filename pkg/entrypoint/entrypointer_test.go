@@ -48,6 +48,20 @@ import (
 	"knative.dev/pkg/logging"
 )
 
+func TestFindReplacementArrayIndexOutOfRange(t *testing.T) {
+	dir := t.TempDir()
+	resultsDir := filepath.Join(dir, "step-s", "results")
+	if err := os.MkdirAll(resultsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(resultsDir, "arr"), []byte(`["a","b"]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := findReplacement(dir, "$(steps.s.results.arr[5])"); err == nil {
+		t.Error("expected out of range error")
+	}
+}
+
 func TestEntrypointerFailures(t *testing.T) {
 	for _, c := range []struct {
 		desc, postFile string

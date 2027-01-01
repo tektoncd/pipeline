@@ -611,6 +611,9 @@ func findReplacement(stepDir string, s string) (string, []string, error) {
 		}
 	case "array":
 		if pr.ArrayIdx != nil {
+			if *pr.ArrayIdx < 0 || *pr.ArrayIdx >= len(result.ArrayVal) {
+				return "", nil, fmt.Errorf("array index %d out of range for result %q with %d elements", *pr.ArrayIdx, pr.ResultName, len(result.ArrayVal))
+			}
 			replaceWithString = result.ArrayVal[*pr.ArrayIdx]
 		} else {
 			replaceWithArray = append(replaceWithArray, result.ArrayVal...)

@@ -113,7 +113,10 @@ func parseExpression(substitutionExpression string) (ParsedResult, error) {
 					}
 					return pr, nil
 				}
-				intIdx, _ := strconv.Atoi(stringIdx)
+				intIdx, err := strconv.Atoi(stringIdx)
+				if err != nil {
+					return ParsedResult{}, fmt.Errorf("invalid array index %q: %w", stringIdx, err)
+				}
 				pr := ParsedResult{
 					ResourceName: subExpressions[1],
 					ResultName:   resultName,
