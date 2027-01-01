@@ -891,6 +891,16 @@ func TestTaskRunSpec_Invalidate(t *testing.T) {
 		},
 		wc:      cfgtesting.EnableStableAPIFields,
 		wantErr: apis.ErrGeneric("computeResources requires \"enable-api-fields\" feature gate to be \"alpha\" or \"beta\" but it is \"stable\""),
+	}, {
+		name: "claims with pod-level computeResources",
+		spec: v1.TaskRunSpec{
+			TaskRef: &v1.TaskRef{Name: "task"},
+			ComputeResources: &v1.TaskRunComputeResources{PodLevel: true, ResourceRequirements: corev1.ResourceRequirements{
+				Claims: []corev1.ResourceClaim{{Name: "gpu"}},
+			}},
+		},
+		wc:      cfgtesting.EnableBetaAPIFields,
+		wantErr: apis.ErrGeneric("claims are not supported when podLevel is true", "computeResources.claims"),
 	}}
 
 	for _, ts := range tests {

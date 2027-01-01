@@ -339,10 +339,18 @@ func validateStepOverrides(overrides []TaskRunStepOverride) (errs *apis.FieldErr
 	return errs
 }
 
-// validateTaskRunComputeResources ensures that compute resources are not configured at both the step level and the task level
+// validateTaskRunComputeResources ensures that compute resources are not configured at both the step level and the task level,
+// unless they are pod-level, in which case it ensures that no resource claims are set
 func validateTaskRunComputeResources(computeResources *v1.TaskRunComputeResources, overrides []TaskRunStepOverride) (errs *apis.FieldError) {
-	// Pod-level resources leave Step resources unchanged, so both may be set.
-	if computeResources == nil || computeResources.PodLevel {
+	if computeResources == nil {
+		return nil
+	}
+	if computeResources.PodLevel {
+		// Kubernetes does not support resource claims in Pod.spec.resources.
+		if len(computeResources.Claims) > 0 {
+			return apis.ErrGeneric("claims are not supported when podLevel is true", "computeResources.claims")
+		}
+		// Pod-level resources leave Step resources unchanged, so both may be set.
 		return nil
 	}
 	for _, override := range overrides {

@@ -122,9 +122,12 @@ By default, task-level requests are divided evenly across the `Steps`. Setting `
 instead passes the requirements through to [`Pod.spec.resources`](https://kubernetes.io/docs/tasks/configure-pod-container/assign-pod-level-resources/),
 so the running `Step` can use the whole budget, and `Step` resource requirements are left unchanged.
 It can therefore be combined with `stepSpecs` resources.
-This requires the Kubernetes `PodLevelResources` feature (beta and enabled by default from Kubernetes 1.34).
+This requires the Kubernetes `PodLevelResources` feature (beta and enabled by default from Kubernetes 1.34, stable from 1.38).
+On clusters without this feature, Kubernetes drops the pod-level resources without an error, so the `TaskRun` runs
+without them.
 Only `cpu`, `memory` and `hugepages-*` are supported at pod level; Kubernetes rejects the Pod otherwise.
 Use `stepSpecs` for other resources such as `ephemeral-storage`.
+`claims` cannot be combined with `podLevel: true`; Tekton rejects the `TaskRun` or `PipelineRun`.
 Kubernetes validates the pod-level values and rejects the Pod if they are lower than the containers' aggregate
 requests or limits, e.g. from `Steps`, sidecars or [LimitRange](#limitrange-support) defaults.
 A `LimitRange` default limit still applies to each container without a limit, so `Steps` need their own limits
