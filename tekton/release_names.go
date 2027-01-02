@@ -168,11 +168,11 @@ func getPastReleases() (map[string]bool, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch releases page %d: %w", page, err)
 		}
-		defer resp.Body.Close()
-
 		var pageReleases []Release
-		if err := json.NewDecoder(resp.Body).Decode(&pageReleases); err != nil {
-			return nil, fmt.Errorf("failed to fetch releases page %d: %w", page, err)
+		decodeErr := json.NewDecoder(resp.Body).Decode(&pageReleases)
+		_ = resp.Body.Close()
+		if decodeErr != nil {
+			return nil, fmt.Errorf("failed to fetch releases page %d: %w", page, decodeErr)
 		}
 
 		// If we got an empty page, we've reached the end
